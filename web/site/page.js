@@ -38,7 +38,7 @@ function heard(data) {
     fill(run.sentences[index], audio, durations);
     play(run.sentences[index], audio);
     const seconds = run.audio.reduce((sum, part) => sum + part.length, 0) / sampleRate;
-    note.textContent = `${seconds.toFixed(1)} 秒的声音，合成用了 ${Math.round(run.took)} 毫秒，是实时的 ${Math.round((seconds * 1000) / run.took)} 倍。`;
+    note.textContent = `${seconds.toFixed(1)} 秒的声音，合成用了 ${Math.round(run.took)} 毫秒，是实时的 ${Math.round((seconds * 1000) / Math.max(run.took, 1))} 倍。`;
   } else if (data.type === "done") {
     run.complete = true;
     if (save.href) URL.revokeObjectURL(save.href);

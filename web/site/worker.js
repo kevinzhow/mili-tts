@@ -7,9 +7,12 @@ const relaxed = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0
 let mili;
 let current = 0;
 
+/** Nothing in some private windows, and none over plain HTTP. */
+const openCache = async () => globalThis.caches?.open("mili-tts").catch(() => null);
+
 /** The file's bytes, from this site's cache where it is there. `received` hears the bytes as they arrive. */
 async function download(name, received) {
-  const cache = await caches.open("mili-tts").catch(() => null); // no cache in some private windows
+  const cache = await openCache();
   let response = await cache?.match(name);
   if (!response) {
     response = await fetch(name);
@@ -34,7 +37,8 @@ async function download(name, received) {
 }
 
 async function forgetOldFiles(names) {
-  const cache = await caches.open("mili-tts");
+  const cache = await openCache();
+  if (!cache) return;
   const wanted = new Set(names.map((name) => new URL(name, location).href));
   for (const request of await cache.keys()) if (!wanted.has(request.url)) await cache.delete(request);
 }
