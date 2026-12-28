@@ -278,6 +278,55 @@ fn resolve_hanzi_words(words: &mut [WordUnit], lexicon: &Lexicon) {
             tok.source = ResolutionSource::ContextRule;
         }
     }
+
+    // 5. `行` after a number: a party of people (`一行人` xing2) or a counted line (`两行字` hang2).
+    // Fixed, so that a neural reading does not replace it.
+    for (fi, &(w_idx, t_idx)) in flat_map.iter().enumerate() {
+        if let Some(py) = counted_xing(&flat_chars, fi) {
+            let tok = &mut words[w_idx].tokens[t_idx];
+            set_pinyin(tok, py);
+            tok.source = ResolutionSource::FixedSpan;
+        }
+    }
+}
+
+fn is_number_char(c: char) -> bool {
+    "一二两三四五六七八九十百千几数余多".contains(c)
+}
+
+/// Reading of `行` at `at` where the characters around it settle it: `一行人` / `一行五人` (xing2),
+/// `第一行` / `两行` / `每行` / `一行字` (hang2). `None` leaves it to the other rules and the model.
+fn counted_xing(chars: &[char], at: usize) -> Option<&'static str> {
+    if chars[at] != '行' || at == 0 {
+        return None;
+    }
+    let after = &chars[at + 1..];
+    let next = after.first().copied().unwrap_or('\0');
+    let number = after.iter().take_while(|&&c| is_number_char(c)).count();
+    let counted = after.get(number).copied().unwrap_or('\0');
+    let before = if at >= 2 { chars[at - 2] } else { '\0' };
+    // `这一行动`, `两行程`: `行` begins a word of its own. The segmenter is no help, it also makes up `行写`.
+    if "动为程走星李驶政使文装踪凶贿经径进医销军囊事刑善窃乞骗礼止迹".contains(next) {
+        return None;
+    }
+    let line = "字诗词句泪树柳雁".contains(next)
+        || matches!(
+            after.get(..2),
+            Some(['代', '码'] | ['文', '字'] | ['数', '据'] | ['眼' | '热' | '清', '泪'] | ['白', '鹭'] | ['大', '雁'])
+                | Some(['小' | '大' | '白' | '黑' | '红', '字'] | ['小', '诗'] | ['脚', '印'] | ['足', '迹'])
+        );
+    match chars[at - 1] {
+        '一' if counted == '人' || (number > 0 && matches!(counted, '名' | '位')) => Some("xing2"),
+        '一' if line || "第后上下前同每这那哪另换空".contains(before) => Some("hang2"),
+        // `周三行吗`, the `五行` of the elements and `每行一步` are not lines.
+        '五' if line || before == '第' || is_number_char(before) => Some("hang2"),
+        '二' | '三' | '四' | '六' if "周期拜初".contains(before) => Some("xing2"),
+        '二' | '两' | '三' | '四' | '六' | '七' | '八' | '九' | '十' | '几' if line || !"吗不得吧呢么啊".contains(next) => {
+            Some("hang2")
+        }
+        '每' if !(number > 0 && "步里公米".contains(counted)) => Some("hang2"),
+        _ => None,
+    }
 }
 
 fn set_pinyin(tok: &mut CharToken, py: &str) {
