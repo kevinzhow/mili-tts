@@ -1,12 +1,48 @@
-# mili-tts (`mili_tts`)
+<p align="center"><img src="assets/banner.png" alt="mili-tts" width="768"></p>
 
-`mili-tts` is a small, pure Apache-2.0 on-device Mandarin Chinese speech synthesizer (`mili_tts.mili_tts_zh`). It converts Mandarin text to 24 kHz speech using a pure-Rust frontend (`zh_frontend`), an optional neural polyphone and prosodic-break model (`mili-yomi-zh` v2, `1.88 MiB` `Q4_1` / `2.86 MiB` `Q8_0`), and a bundled two-voice acoustic GGUF (`suqing` female and `luchuan` male, `2.96 MiB` `Q4_1` / `4.82 MiB` `Q8_0`).
+<p align="center">A small Mandarin Chinese speech synthesizer: text in, 24 kHz speech out, on the device or in the browser.</p>
 
-All source code, training scripts, base checkpoints, replay data, and released voice weights are distributed under the Apache License 2.0 for unrestricted commercial and non-commercial use.
+<p align="center">
+  <a href="https://kevinzhow.github.io/mili-tts/">Demo</a> · <a href="https://huggingface.co/kevinzhow/mili-tts">Weights</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#training-and-gguf-export">Training</a>
+</p>
 
-Pre-trained GGUF weights, the 165-speaker Apache-2.0 AISHELL-3 base checkpoint, and the replay kit are hosted at [kevinzhow/mili-tts](https://huggingface.co/kevinzhow/mili-tts) on Hugging Face.
+<p align="center">
+  <a href="LICENSE"><img alt="Code license: Apache-2.0" src="assets/badges/license.svg"></a>
+  <img alt="Parameters: 4.5M" src="assets/badges/parameters.svg">
+  <a href="https://huggingface.co/kevinzhow/mili-tts"><img alt="Weights: 3.1 MB int4" src="assets/badges/weights.svg"></a>
+  <a href="https://kevinzhow.github.io/mili-tts/"><img alt="Runs in the browser: demo" src="assets/badges/browser.svg"></a>
+  <img alt="Python 3.11 or later" src="assets/badges/python.svg">
+</p>
+
+The weights are at [kevinzhow/mili-tts](https://huggingface.co/kevinzhow/mili-tts) on Hugging Face: the voice model with a female and a male voice, `suqing` and `luchuan` (`3.1 MB` in `Q4_1`, `5.1 MB` in `Q8_0`), and `mili-yomi-zh`, the model that picks the readings of polyphones and the pauses (`2.0 MB` in `Q4_1`). The 165-speaker base checkpoint for training your own voice is there too. Code, models and voices are Apache-2.0, for commercial use as well.
+
+中文简介：`mili-tts` 是一个面向端侧的轻量级中文语音合成系统。它包括零外部依赖的纯 Rust 中文前端 `zh_frontend`、可选的 `2.0 MB` 多音字与停顿模型 `mili-yomi-zh`，以及一个 `3.1 MB`（`Q4_1`）、内含一女一男两个声音的声音模型。在浏览器里单线程合成约为实时的 `44` 倍（Ryzen 7 8845HS，支持 relaxed SIMD 的浏览器）。代码、模型和声音都以 Apache-2.0 许可开放，可以商用。
+
+## Benchmarks
+
+The CPP test set asks for the reading of one polyphone in each of 10,254 sentences. For the voices, a speech recognizer listened to the 2,420 Mandarin sentences of Seed-TTS-eval as synthesized, and its transcript was compared with the text. The speed is that of reading and speech together, on one thread of a Ryzen 7 8845HS.
+
+<p align="center"><img src="assets/benchmarks-accuracy.png" alt="Polyphones misread: 19.8% with the commonest reading, 6.3% with zh_frontend, 1.5% with mili-yomi-zh" width="560"></p>
+
+<table><tr>
+<td><img src="assets/benchmarks-quality.png" alt="Character error rate of the speech of both voices" width="420"></td>
+<td><img src="assets/benchmarks-speed.png" alt="Times faster than real time in the browser and natively" width="420"></td>
+</tr></table>
+
+| | `Q8_0` | `Q4_1` |
+|---|---:|---:|
+| Size of the voice model, both voices | `4.82 MiB` | `2.96 MiB` |
+| Character error rate, everyday sentences (`test-zh`), `suqing` / `luchuan` | `1.51%` / `1.63%` | `1.49%` / `1.63%` |
+| Character error rate, repeats and tongue twisters (`hardcase`), `suqing` / `luchuan` | `6.34%` / `6.80%` | `6.21%` / `6.66%` |
+| Times faster than real time, browser with relaxed SIMD | n/a | `43.8×` |
+| Times faster than real time, browser with SIMD | n/a | `30.1×` |
+| Times faster than real time, native x86-64 | `29.1×` | see [below](#measurements-in-detail) |
+
+In the browser both models and the frontend together take 72 MiB of WebAssembly memory. The full measurements are [further down](#measurements-in-detail).
 
 ## Architecture
+
+<p align="center"><img src="assets/architecture.png" alt="From text to 24 kHz speech in mili-tts" width="900"></p>
 
 `mili-tts` splits synthesis into three modular stages with zero train-inference skew.
 
@@ -52,7 +88,7 @@ kevinzhow/mili-tts/
 
 The tone channel (`pitch_values = 6`) assigns `0` to specials, punctuation, prosodic breaks, and initials. It assigns `1` through `4` to lexical or post-sandhi finals, and `5` to neutral-tone finals and erhua `er`.
 
-## Benchmarks
+## Measurements in detail
 
 ### Pure-Rust frontend (`zh_frontend`) and `mili-yomi-zh` v2
 
@@ -77,7 +113,7 @@ Evaluated end-to-end with Rust `chibi-runtime`, `zh_frontend` (`conf-guard(0.80)
 | `luchuan` (male) | `Q4_1` | `2.96 MiB` | `1.633%` | `0.774% / 0.433%` | `6.663%` | `0.1213` (`8.2x RT`) / `0.1257` (`8.0x RT`) | `0 / 0 / 0` |
 
 - **Held-out duo test (`174` utterances).** `mili-tts-zh-duo-q4_1.gguf` achieves `2.921%` micro CER (vs `2.836%` teacher WAV ceiling; expressive prose `0.596%` `suqing` and `0.778%` `luchuan`, both `0.000%` toneless PER) and `100%` (`174/174`) ECAPA speaker separation (`0.9874` own-speaker cosine, minimum margin `+0.0212`).
-- **1-core CPU footprint (5-pass interleaved, `RAYON_NUM_THREADS=1`).** `Q8_0` loads in `1.20 ms` with `78.4 MiB` peak RSS (`25.1x RT` synth, `22.4x RT` E2E); `Q4_1` loads in `0.69 ms` with `78.4 MiB` peak RSS (`8.2x RT` synth, `8.0x RT` E2E).
+- **1-core CPU footprint (an earlier run than the one [at the top](#benchmarks), with lower speeds; use it to compare the two formats; 5-pass interleaved, `RAYON_NUM_THREADS=1`).** `Q8_0` loads in `1.20 ms` with `78.4 MiB` peak RSS (`25.1x RT` synth, `22.4x RT` E2E); `Q4_1` loads in `0.69 ms` with `78.4 MiB` peak RSS (`8.2x RT` synth, `8.0x RT` E2E).
 - **Audio hygiene.** Across `10,036` real-Rust synthesized utterances, `0` errors, `0` NaN/Inf, `0` clipping (`> 0.999`), and `0` `<unk>` tokens were observed.
 
 ### Tone-contour QC gate and voice enrollment
@@ -235,6 +271,17 @@ Dataset preparation and profiling helpers live in `scripts/`:
 - `scripts/prepare_m2_c1.py`: Single-speaker custom voice preparation with cross-split leakage filtering
 - `scripts/merge_m2_datasets.py`: Hardlink-based multi-corpus merger with zero-leakage verification
 - `scripts/profile_step.py`: Stage-by-stage training step micro-profiler
+
+## Demo page
+
+The [demo](https://kevinzhow.github.io/mili-tts/) in `web/` runs the frontend, `mili-yomi-zh` and the voice model as one WebAssembly module in a web worker. The text is not sent anywhere. To build it, install the `wasm32-unknown-unknown` target and `wasm-bindgen` 0.2.130, download the two `Q4_1` files from Hugging Face and serve `web/dist`:
+
+```sh
+node web/build.mjs mili-tts-zh-duo-q4_1.gguf mili-yomi-zh-q4_1.gguf
+python -m http.server --directory web/dist
+```
+
+The pictures in this README are drawn by `node assets/source/draw.mjs`.
 
 ## Testing
 
