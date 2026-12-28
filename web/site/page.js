@@ -1,0 +1,163 @@
+import { cells, loudness, wav } from "./reading.js";
+
+const $ = (id) => document.getElementById(id);
+const form = $("speak"), field = $("text"), button = $("go"), rice = $("rice"), note = $("note"), save = $("save");
+const FRAMES_A_GRAIN = 3;
+const VOICES = { suqing: "女声", luchuan: "男声" }; // the name on the page of each voice in the model file
+
+const worker = new Worker("worker.js", { type: "module" });
+let sampleRate = 24000, hop = 256, ready = false;
+let context = null, run = null, runs = 0;
+
+const label = (text, disabled = false) => { button.textContent = text; button.disabled = disabled; };
+
+worker.onmessage = ({ data }) => {
+  if (data.type === "progress") label(data.done < 1 ? `下载模型 ${Math.floor(data.done * 100)}%` : "正在准备", true);
+  else if (data.type === "ready") {
+    ({ sampleRate, hop } = data);
+    ready = true;
+    offer(data.voices);
+    label("读出来");
+    note.textContent = "模型准备好了，合成全在这台设备上完成。";
+  } else if (data.type === "error") {
+    if (data.id && data.id !== run?.id) return;
+    note.textContent = data.id ? `没读出来：${data.message}` : `模型没有加载成功：${data.message}。刷新页面再试一次。`;
+    if (ready) finish(); else label("加载失败", true);
+  } else if (data.id === run?.id) heard(data);
+};
+worker.onerror = () => { note.textContent = "这个浏览器运行不了演示，换新版的 Chrome、Edge、Firefox 或 Safari 试试。"; label("无法运行", true); };
+
+function heard(data) {
+  if (data.type === "read") {
+    if (!data.sentences.length) { note.textContent = "这段文字里没有可以读的内容。"; return finish(); }
+    run.sentences = data.sentences.map((sentence) => show(sentence));
+  } else if (data.type === "audio") {
+    const { index, audio, durations, took } = data;
+    run.took += took;
+    run.audio.push(audio);
+    fill(run.sentences[index], audio, durations);
+    play(run.sentences[index], audio);
+    const seconds = run.audio.reduce((sum, part) => sum + part.length, 0) / sampleRate;
+    note.textContent = `${seconds.toFixed(1)} 秒的声音，合成用了 ${Math.round(run.took)} 毫秒，是实时的 ${Math.round((seconds * 1000) / run.took)} 倍。`;
+  } else if (data.type === "done") {
+    run.complete = true;
+    if (save.href) URL.revokeObjectURL(save.href);
+    save.href = URL.createObjectURL(wav(run.audio, sampleRate));
+    save.hidden = false;
+  }
+}
+
+/** A choice of voice, where the file has more than one. */
+function offer(voices) {
+  if (voices.length < 2) return;
+  $("voices").append(...voices.map((name, i) => {
+    const choice = document.createElement("label"), input = document.createElement("input");
+    Object.assign(input, { type: "radio", name: "voice", value: i, checked: i === 0 });
+    input.onchange = () => { if (rice.firstChild) { if (run) finish(); form.requestSubmit(); } };
+    choice.append(input, VOICES[name] ?? name);
+    return choice;
+  }));
+  $("voices").hidden = false;
+}
+
+/** Puts a sentence's characters on the page; the grains come with the audio. */
+function show(sentence) {
+  const line = document.createElement("p");
+  const parts = cells(run.text, sentence).map((cell) => {
+    const box = document.createElement("span");
+    box.className = cell.pinyin.length ? "cell" : "cell mark";
+    const [pinyin, grains, text] = ["i", "b", "span"].map((tag) => document.createElement(tag));
+    pinyin.textContent = cell.pinyin.join(" ");
+    text.textContent = cell.text;
+    grains.ariaHidden = "true";
+    box.append(pinyin, grains, text);
+    line.append(box);
+    return { ...cell, box, grains };
+  });
+  rice.append(line);
+  return { parts };
+}
+
+function fill(sentence, audio, durations) {
+  const loud = loudness(audio, hop * FRAMES_A_GRAIN);
+  const until = [0];
+  for (const d of durations) until.push(until.at(-1) + d);
+  sentence.grains = [];
+  let next = 0;
+  for (const part of sentence.parts) {
+    const end = until[part.tokens[1]] / FRAMES_A_GRAIN;
+    part.from = next;
+    for (; next < Math.min(end, loud.length); next++) {
+      const grain = document.createElement("s");
+      grain.style.height = `${Math.round(9 + loud[next] * 55)}px`;
+      part.grains.append(grain);
+      sentence.grains.push(grain);
+    }
+    part.to = next;
+  }
+}
+
+function play(sentence, audio) {
+  const buffer = context.createBuffer(1, audio.length, sampleRate);
+  buffer.copyToChannel(audio, 0);
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.connect(context.destination);
+  sentence.start = Math.max(context.currentTime + 0.05, run.end);
+  sentence.seconds = buffer.duration;
+  run.end = sentence.start + buffer.duration;
+  source.start(sentence.start);
+  run.sources.push(source);
+  if (!run.drawing) { run.drawing = true; requestAnimationFrame(draw); }
+}
+
+/** Marks what has been said. */
+function draw() {
+  if (!run) return;
+  const now = context.currentTime - (context.outputLatency || 0);
+  for (const sentence of run.sentences) {
+    if (sentence.start === undefined) break;
+    const at = Math.floor(((now - sentence.start) * sampleRate) / hop / FRAMES_A_GRAIN);
+    for (; (sentence.said ??= 0) <= at && sentence.said < sentence.grains.length; sentence.said++) sentence.grains[sentence.said].className = "said";
+    for (const part of sentence.parts) part.box.classList.toggle("now", at >= part.from && at < part.to && now < sentence.start + sentence.seconds);
+  }
+  if (run.complete && now > run.end) return finish();
+  requestAnimationFrame(draw);
+}
+
+function finish() {
+  for (const source of run?.sources ?? []) source.stop();
+  for (const box of rice.querySelectorAll(".now")) box.classList.remove("now");
+  worker.postMessage({ type: "stop" });
+  run = null;
+  label("读出来");
+}
+
+form.onsubmit = async (event) => {
+  event.preventDefault();
+  if (!ready) return;
+  if (run) return finish();
+  const text = field.value.trim();
+  if (!text) { field.focus(); return; }
+  context ??= new AudioContext();
+  const id = ++runs;
+  run = { id, text, sentences: [], audio: [], sources: [], took: 0, end: 0, complete: false };
+  rice.replaceChildren();
+  save.hidden = true;
+  label("停止");
+  await context.resume();
+  if (run?.id === id) worker.postMessage({ type: "speak", id, text, voice: Number(form.elements.voice?.value ?? 0), speed: Number($("speed").value), pitch: (Number($("pitch").value) * Math.LN2) / 12 });
+};
+
+for (const sample of document.querySelectorAll("#samples button")) {
+  sample.onclick = () => {
+    field.value = sample.textContent;
+    if (run) finish();
+    form.requestSubmit();
+  };
+}
+for (const [id, print] of [["speed", (v) => `${v.toFixed(1)} 倍`], ["pitch", (v) => (v ? `${v > 0 ? "+" : "−"}${Math.abs(v)} 半音` : "原声")]]) {
+  const update = () => { $(`${id}-value`).textContent = print(Number($(id).value)); };
+  $(id).oninput = update;
+  update();
+}

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mili-tts：一粒米大小的中文语音合成</title>
+<meta name="description" content="写一句中文，它在你的浏览器里读出来。声音模型 3.1 MB，不经过服务器。">
+<meta property="og:title" content="mili-tts：一粒米大小的中文语音合成">
+<meta property="og:description" content="写一句中文，它在你的浏览器里读出来。声音模型 3.1 MB，不经过服务器。">
+<meta property="og:image" content="https://kevinzhow.github.io/mili-tts/banner.png">
+<meta name="theme-color" content="#1c6b4a">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+
+<header>
+  <a class="name" href="./"><img src="icon.png" alt="" width="36" height="36">mili-tts</a>
+  <a href="https://huggingface.co/kevinzhow/mili-tts">模型</a>
+  <a href="https://github.com/kevinzhow/mili-tts">GitHub</a>
+</header>
+
+<main>
+  <section class="stage">
+    <h1>一粒米大小的中文语音合成</h1>
+    <p class="lead">写一句话，它在你的浏览器里读出来。文字不会离开这台设备。</p>
+    <form id="speak">
+      <label class="hidden" for="text">要读的文字</label>
+      <textarea id="text" rows="2" maxlength="400" spellcheck="false">一行人去中国银行，重新办理重要业务。</textarea>
+      <div class="controls">
+        <fieldset id="voices" hidden><legend class="hidden">声音</legend></fieldset>
+        <label>语速 <input id="speed" type="range" min="0.6" max="1.6" step="0.1" value="1"><output id="speed-value" for="speed"></output></label>
+        <label>音高 <input id="pitch" type="range" min="-6" max="6" step="1" value="0"><output id="pitch-value" for="pitch"></output></label>
+        <button id="go" disabled>下载模型</button>
+      </div>
+    </form>
+    <div id="rice" aria-live="off"></div>
+    <p class="status"><span id="note" role="status">第一次打开要下载约 8 MB，之后存在这台设备上。</span> <a id="save" download="mili-tts.wav" hidden>保存 WAV</a></p>
+    <div id="samples">
+      <button type="button">一行人去中国银行，行长出来迎接。</button>
+      <button type="button">吉他弹得真好，掌声响了很久。</button>
+      <button type="button">红凤凰，粉凤凰，红粉凤凰，花凤凰。</button>
+      <button type="button">你吃饭了吗？外面下雨了，记得带伞。</button>
+    </div>
+  </section>
+
+  <section class="facts">
+    <div><strong>3.1 MB</strong><p>声音模型的大小，450 万个参数。</p></div>
+    <div><strong>98.5%</strong><p>多音字读对的比例，在 10,254 句公开测试上测得。</p></div>
+    <div><strong>1.5%</strong><p>语音识别听错女声的字，在 2,020 句公开测试上测得；男声 1.6%。</p></div>
+  </section>
+
+  <section>
+    <h2>它怎么读</h2>
+    <p>前端先把数字和符号写成读法，查出拼音，再由一个小模型决定多音字和停顿，最后做变调。声音模型给每个音分配时长，画出音高，合成 24 kHz 的声音。</p>
+    <a class="figure" href="architecture.png"><img src="architecture.png" alt="从文字到声音：拼音和变调、词元、五段声音模型、每一帧的音高和波形" width="1800" height="1180" loading="lazy"></a>
+  </section>
+
+  <section>
+    <h2>用在自己的项目里</h2>
+    <p>中文前端和多音字模型是纯 Rust，声音模型是 GGUF 文件，可以在桌面、手机和浏览器里运行。用法、训练方法和全部测试数据都在 <a href="https://github.com/kevinzhow/mili-tts">GitHub</a>。</p>
+  </section>
+
+  <section>
+    <h2>两个声音</h2>
+    <p>女声叫苏晴，男声叫陆川。他们不是真人：先用开源的 Qwen3-TTS 按文字描述设计出声音，再用合成的录音训练 mili-tts。底模的训练数据是公开语料库 AISHELL-3。</p>
+    <p>代码、模型和两个声音都以 Apache-2.0 许可开放，可以商用。也可以用自己的录音训练新的声音，需要的底模在 <a href="https://huggingface.co/kevinzhow/mili-tts">Hugging Face</a>。</p>
+  </section>
+</main>
+
+<footer>声音模型的结构和运行时来自 <a href="https://github.com/simulacra-inc/chibi-tts">chibi-tts</a> 与 <a href="https://github.com/simulacra-inc/chibi-runtime">chibi-runtime</a>。</footer>
+<script type="module" src="page.js"></script>
+</html>
