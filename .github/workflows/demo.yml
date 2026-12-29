@@ -18,7 +18,7 @@ concurrency:
 
 env:
   # The revision of huggingface.co/kevinzhow/mili-tts the page serves. The checksums below belong to it.
-  WEIGHTS: 5aae7144bde835c0df81a1d0dac291a1c8846346
+  WEIGHTS: e6f3eb60c0ccc0798d35f62d72ef916eb3c20cff
   WASM_BINDGEN: 0.2.130
 
 jobs:
@@ -41,15 +41,15 @@ jobs:
       - name: Download the weights
         working-directory: ${{ runner.temp }}
         run: |
-          for file in mili-tts-zh/mili-tts-zh-duo-q4_1.gguf mili-yomi-zh/mili-yomi-zh-q4_1.gguf; do
+          for file in mili-tts-zh/mili-tts-zh-duo-q8_0.gguf mili-yomi-zh/mili-yomi-zh-q4_1.gguf; do
             curl -fsSLO --retry 3 "https://huggingface.co/kevinzhow/mili-tts/resolve/$WEIGHTS/$file"
           done
           sha256sum --check <<'SUMS'
-          01d02a834a5ebca031d02beea7d9289cb66a4bc4555a3208d2f78b34c98a28fd  mili-tts-zh-duo-q4_1.gguf
+          55d24491d83b1b980ed44ccd10b2164ae85eec790830e4600be697d961c8ab4b  mili-tts-zh-duo-q8_0.gguf
           7dc78a5d8e5f6b6b7859f724ca53c3cd6666f760fd0d9bf8d4330fc971e34476  mili-yomi-zh-q4_1.gguf
           SUMS
       - name: Build the page
-        run: node web/build.mjs "$RUNNER_TEMP/mili-tts-zh-duo-q4_1.gguf" "$RUNNER_TEMP/mili-yomi-zh-q4_1.gguf"
+        run: node web/build.mjs "$RUNNER_TEMP/mili-tts-zh-duo-q8_0.gguf" "$RUNNER_TEMP/mili-yomi-zh-q4_1.gguf"
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web/dist

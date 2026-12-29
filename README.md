@@ -73,7 +73,7 @@ kevinzhow/mili-tts/
 ```
 
 - **Native desktop, server, and mobile (`x86_64` and `ARM64`).** Use `Q8_0` (`4.82 MiB` acoustic, `2.86 MiB` yomi) for peak 1-core CPU speed (`25.1x RT` synth, `22.4x RT` end-to-end).
-- **Browser, WebAssembly (`wasm32` with `relaxed-simd`), and ultra-compact bundles.** Use `Q4_1` (`2.96 MiB` acoustic, `1.88 MiB` yomi) to reduce download size by `38.6%` (`8.2x RT` synth on 1 core) while preserving tone accuracy.
+- **Browser, WebAssembly.** The demo uses `Q8_0` for the voice (`4.82 MiB`) and `Q4_1` for yomi (`1.88 MiB`). `Q4_1` for the voice (`2.96 MiB`) is for the smallest download. A speech recognizer understands both equally well, but `Q4_1` moves the timing: over 30 held-out sentences the sound lengths differ from `F16` by `45.9 ms` on average, against `5.3 ms` for `Q8_0`, and it sounds less natural.
 
 ## Mandarin `zh-l1-1` symbol inventory
 
@@ -274,10 +274,10 @@ Dataset preparation and profiling helpers live in `scripts/`:
 
 ## Demo page
 
-The [demo](https://kevinzhow.github.io/mili-tts/) in `web/` runs the frontend, `mili-yomi-zh` and the voice model as one WebAssembly module in a web worker. The text is not sent anywhere. To build it, install the `wasm32-unknown-unknown` target and `wasm-bindgen` 0.2.130, download the two `Q4_1` files from Hugging Face and serve `web/dist`:
+The [demo](https://kevinzhow.github.io/mili-tts/) in `web/` runs the frontend, `mili-yomi-zh` and the voice model as one WebAssembly module in a web worker. The text is not sent anywhere. To build it, install the `wasm32-unknown-unknown` target and `wasm-bindgen` 0.2.130, download the voice model in `Q8_0` and `mili-yomi-zh` in `Q4_1` from Hugging Face and serve `web/dist`:
 
 ```sh
-node web/build.mjs mili-tts-zh-duo-q4_1.gguf mili-yomi-zh-q4_1.gguf
+node web/build.mjs mili-tts-zh-duo-q8_0.gguf mili-yomi-zh-q4_1.gguf
 python -m http.server --directory web/dist
 ```
 
