@@ -300,7 +300,7 @@ PYTHONPATH=src pytest tests/
 
 ## Credits and attribution
 
-- **Upstream architecture and runtime compatibility.** Acoustic network, source-filter vocoder, training skeleton, and layout-2 GGUF wire format are derived from [simulacra-inc/chibi-tts](https://github.com/simulacra-inc/chibi-tts) (MIT / Apache-2.0) and remain wire-compatible with [simulacra-inc/chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) (MIT / Apache-2.0).
+- **Upstream architecture and runtime compatibility.** Acoustic network, source-filter vocoder, training skeleton, and layout-2 GGUF wire format are derived from [simulacra-inc/chibi-tts](https://github.com/simulacra-inc/chibi-tts) (MIT / Apache-2.0) and remain wire-compatible with [simulacra-inc/chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) (MIT / Apache-2.0). The code of chibi-tts began from [tiny-voca](https://github.com/n4ze3m/tiny-voca) (Apache-2.0) by Muhammed Nazeem (n4ze3m).
 - **Mandarin lexicons and segmenter.** `jieba-rs` (MIT), `mozillazg/phrase-pinyin-data` and `mozillazg/pinyin-data` (MIT), `BYVoid/OpenCC` (Apache-2.0), and Montreal Forced Aligner `mandarin_mfa` v3.0 (MIT).
 - **Open training corpora and teachers.** AISHELL-3 (OpenSLR SLR93, Apache-2.0), `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign` and `Qwen/Qwen3-TTS-12Hz-1.7B-Base` (Apache-2.0, synthetic voice teacher for `suqing` and `luchuan`), `kakaobrain/g2pM` CPP benchmark (Apache-2.0), `google-bert/bert-base-chinese` (Apache-2.0), and `wikimedia/wikipedia` `20231101.zh` (CC-BY-SA-4.0).
 
