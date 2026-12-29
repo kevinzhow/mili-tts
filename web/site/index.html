@@ -3,9 +3,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mili-tts：一粒米大小的中文语音合成</title>
-<meta name="description" content="写一句中文，它在你的浏览器里读出来。声音模型 5.1 MB，不经过服务器。">
+<meta name="description" content="写一句中文，它在你的浏览器里读出来。一个声音的模型 5.1 MB，不经过服务器。">
 <meta property="og:title" content="mili-tts：一粒米大小的中文语音合成">
-<meta property="og:description" content="写一句中文，它在你的浏览器里读出来。声音模型 5.1 MB，不经过服务器。">
+<meta property="og:description" content="写一句中文，它在你的浏览器里读出来。一个声音的模型 5.1 MB，不经过服务器。">
 <meta property="og:image" content="https://kevinzhow.github.io/mili-tts/banner.png">
 <meta name="theme-color" content="#1c6b4a">
 <link rel="alternate" hreflang="zh" href="https://kevinzhow.github.io/mili-tts/">
@@ -49,7 +49,7 @@
   </section>
 
   <section class="facts">
-    <div><strong>5.1 MB</strong><p>声音模型的大小，450 万个参数。</p></div>
+    <div><strong>5.1 MB</strong><p>一个声音的模型大小，450 万个参数。</p></div>
     <div><strong>98.5%</strong><p>多音字读对的比例，在 10,254 句公开测试上测得。</p></div>
     <div><strong>1.5%</strong><p>语音识别听错女声的字，在 2,020 句公开测试上测得；男声 1.6%。</p></div>
   </section>
@@ -66,9 +66,9 @@
   </section>
 
   <section>
-    <h2>两个声音</h2>
-    <p>女声叫苏晴，男声叫陆川。他们不是真人：先用开源的 Qwen3-TTS 按文字描述设计出声音，再用合成的录音训练 mili-tts。底模的训练数据是公开语料库 AISHELL-3。</p>
-    <p>代码、模型和两个声音都以 Apache-2.0 许可开放，可以商用。也可以用自己的录音训练新的声音，需要的底模在 <a href="https://huggingface.co/kevinzhow/mili-tts">Hugging Face</a>。</p>
+    <h2>三个声音</h2>
+    <p>苏晴和林溪是女声，陆川是男声，每个声音是一个单独的模型文件。他们不是真人：先用开源的 Qwen3-TTS 按文字描述设计出声音，再用合成的录音训练 mili-tts。底模的训练数据是公开语料库 AISHELL-3。</p>
+    <p>代码、模型和三个声音都以 Apache-2.0 许可开放，可以商用。也可以用自己的录音训练新的声音，需要的底模在 <a href="https://huggingface.co/kevinzhow/mili-tts">Hugging Face</a>。</p>
   </section>
 </main>
 

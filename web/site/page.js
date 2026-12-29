@@ -5,7 +5,7 @@ const form = $("speak"), field = $("text"), button = $("go"), rice = $("rice"), 
 const FRAMES_A_GRAIN = 3;
 const WORDS = {
   zh: {
-    voices: { suqing: "女声", luchuan: "男声" }, // the name on the page of each voice in the model files
+    voices: { suqing: "苏晴", luchuan: "陆川", linxi: "林溪" }, // the name on the page of each voice in the model files
     download: (percent) => `下载模型 ${percent}%`, prepare: "正在准备", speak: "读出来", stop: "停止", failed: "加载失败", unable: "无法运行",
     ready: "模型准备好了，合成全在这台设备上完成。",
     unread: (why) => `没读出来：${why}`,
@@ -17,7 +17,7 @@ const WORDS = {
     speed: (v) => `${v} 倍`, pitch: (v) => (v ? `${v} 半音` : "原声"),
   },
   en: {
-    voices: { suqing: "Female", luchuan: "Male" },
+    voices: { suqing: "Su Qing", luchuan: "Lu Chuan", linxi: "Lin Xi" },
     download: (percent) => `Downloading ${percent}%`, prepare: "Getting ready", speak: "Read aloud", stop: "Stop", failed: "Not loaded", unable: "Cannot run",
     ready: "The models are ready. All the work happens on this device.",
     unread: (why) => `This could not be read: ${why}`,
