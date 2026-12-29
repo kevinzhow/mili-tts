@@ -201,7 +201,7 @@ mili-tts-zh train \
   --output runs/m2_duo \
   --init-from base/last.pt \
   --config data/config_duo.json \
-  --anchor-voices "suqing=SSB0005,SSB0011;luchuan=SSB0009,SSB0018" \
+  --anchor-voices "my_voice=<speaker_a>,<speaker_b>" \
   --identity data/identity.json \
   --amp bf16 \
   --vocoder-crop-frames 64 \
