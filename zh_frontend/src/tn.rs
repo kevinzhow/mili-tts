@@ -27,7 +27,7 @@ pub enum PunctKind {
     Exclam,
     Dash,
     Ellipsis,
-    /// `；`, `：`, `、` -> `#2`
+    /// `：`, `、`, casual `～`/`~`, parenthetical `()`/`（）`, inter-Hanzi spaces -> `#2`
     Pause,
 }
 
@@ -880,15 +880,45 @@ pub fn normalize(raw: &str, opencc: &OpenCcT2S) -> Vec<NormSpan> {
 
         let ch = rest.chars().next().unwrap();
         let ch_len = ch.len_utf8();
+        if matches!(ch, ' ' | '\t' | '\u{3000}') {
+            let mut end = i + ch_len;
+            while end < len {
+                let next_ch = s[end..].chars().next().unwrap();
+                if matches!(next_ch, ' ' | '\t' | '\u{3000}') {
+                    end += next_ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let prev_is_hanzi = s[..i].chars().next_back().is_some_and(is_hanzi);
+            let next_is_hanzi = s[end..].chars().next().is_some_and(is_hanzi);
+            if prev_is_hanzi && next_is_hanzi {
+                let span = span_for_bytes(i, end, &byte_to_char, &char_spans);
+                push_punct(&mut spans, PunctKind::Pause, span);
+            }
+            i = end;
+            continue;
+        }
         let span = span_for_bytes(i, i + ch_len, &byte_to_char, &char_spans);
         match ch {
             '…' => push_punct(&mut spans, PunctKind::Ellipsis, span),
             '—' | '–' => push_punct(&mut spans, PunctKind::Dash, span),
             '。' | '.' => push_punct(&mut spans, PunctKind::Period, span),
-            '，' | ',' => push_punct(&mut spans, PunctKind::Comma, span),
+            '，' | ',' | '；' | ';' => push_punct(&mut spans, PunctKind::Comma, span),
             '？' | '?' => push_punct(&mut spans, PunctKind::Question, span),
             '！' | '!' => push_punct(&mut spans, PunctKind::Exclam, span),
-            '；' | ';' | '：' | ':' | '、' => push_punct(&mut spans, PunctKind::Pause, span),
+            '：' | ':' | '、' | '(' | ')' | '（' | '）' => {
+                push_punct(&mut spans, PunctKind::Pause, span);
+            }
+            '~' | '～' => {
+                let prev_is_digit = i > 0 && is_ascii_digit_at(b, i - 1);
+                let next_idx = i + ch_len;
+                let next_is_digit = is_ascii_digit_at(b, next_idx)
+                    || (b.get(next_idx) == Some(&b'-') && is_ascii_digit_at(b, next_idx + 1));
+                if !(prev_is_digit && next_is_digit) {
+                    push_punct(&mut spans, PunctKind::Pause, span);
+                }
+            }
             c if is_hanzi(c) => {
                 let mut buf = [0u8; 4];
                 push_text(&mut spans, c.encode_utf8(&mut buf), span);

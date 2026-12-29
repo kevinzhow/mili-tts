@@ -383,6 +383,17 @@ impl ZhFrontend {
                         PunctKind::Ellipsis => SYM_ELLIPSIS,
                         PunctKind::Pause => SYM_BREAK_2,
                     };
+                    if !matches!(kind, PunctKind::Pause) {
+                        while symbols.last().map(|s| s.as_str()) == Some(symbol_str(SYM_BREAK_1))
+                            || symbols.last().map(|s| s.as_str()) == Some(symbol_str(SYM_BREAK_2))
+                        {
+                            symbols.pop();
+                            tones.pop();
+                            symbol_spans.pop();
+                        }
+                    } else if prev_was_punct {
+                        continue;
+                    }
                     let span_opt = if matches!(kind, PunctKind::Pause) {
                         None
                     } else {
