@@ -23,6 +23,7 @@ env:
 
 jobs:
   build:
+    if: github.repository == 'kevinzhow/mili-tts' # not in copies of this repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
