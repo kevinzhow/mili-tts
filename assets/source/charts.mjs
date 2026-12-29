@@ -2,7 +2,7 @@
 import { C } from "./brand.mjs";
 
 const INK = C.ink, SOFT = "#5d6b64", LINE = "#dfe5e1";
-const SERIES = ["#1f8055", "#b97f12"];
+const SERIES = ["#1f8055", "#b97f12", "#4a6fc4"];
 
 /** A bar from the baseline, its far end rounded. */
 const bar = (x, y, w, h, fill) => {

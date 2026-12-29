@@ -14,6 +14,8 @@ const example = JSON.parse(readFileSync(join(HERE, "example.json"), "utf8"));
 
 const { reading, listening, speed } = JSON.parse(readFileSync(join(HERE, "results.json"), "utf8"));
 
+const VOICES = ["suqing", "luchuan", "linxi"];
+
 const pictures = {
   banner: () => banner(example),
   icon,
@@ -29,21 +31,21 @@ const pictures = {
   }),
   "benchmarks-quality": () => bars({
     title: "Characters misheard", subtitle: "A speech recognizer listens to the synthesized audio. Lower is better.",
-    series: ["Suqing, female", "Luchuan, male"],
+    series: ["Suqing, female", "Luchuan, male", "Linxi, female"],
     groups: [
-      { label: "Everyday sentences", note: `test-zh, ${listening.test_zh.utterances.toLocaleString("en")}`, values: [listening.test_zh.suqing.q4_1, listening.test_zh.luchuan.q4_1] },
-      { label: "Repeats, twisters", note: `hardcase, ${listening.hardcase.utterances}`, values: [listening.hardcase.suqing.q4_1, listening.hardcase.luchuan.q4_1] },
+      { label: "Everyday sentences", note: `test-zh, ${listening.test_zh.utterances.toLocaleString("en")}`, values: VOICES.map((v) => listening.test_zh[v].q8_0) },
+      { label: "Repeats, twisters", note: `hardcase, ${listening.hardcase.utterances}`, values: VOICES.map((v) => listening.hardcase[v].q8_0) },
     ],
-    show: (v) => `${v.toFixed(2)}%`, top: 7.4, foot: "Seed-TTS-eval Mandarin, character error rate of FunASR paraformer-zh, Q4_1 files",
+    show: (v) => `${v.toFixed(2)}%`, top: 7.4, foot: "Seed-TTS-eval Mandarin, character error rate of FunASR paraformer-zh, Q8_0 files",
   }),
   "benchmarks-speed": () => bars({
     title: "Times faster than real time", subtitle: "Reading and speech together, on one CPU thread. Higher is better.",
     groups: [
-      { label: "Browser", note: "Q4_1, relaxed SIMD", values: [speed.browser_relaxed_simd] },
-      { label: "Browser", note: "Q4_1, SIMD", values: [speed.browser_simd] },
-      { label: "Native", note: "Q8_0, x86-64", values: [speed.native_q8_0] },
+      { label: "Browser", note: "relaxed SIMD", values: [speed.browser_relaxed_simd] },
+      { label: "Browser", note: "SIMD", values: [speed.browser_simd] },
+      { label: "Native", note: "x86-64", values: [speed.native] },
     ],
-    show: (v) => `${Math.round(v)}×`, top: 49, foot: `${speed.sentences} sentences of test-zh, Chromium 161 on a Ryzen 7 8845HS, median of 5 runs`,
+    show: (v) => `${Math.round(v)}×`, top: 36, foot: `${speed.sentences} sentences of test-zh, Q8_0 files, Chromium 161 on a Ryzen 7 8845HS, median of 3 runs`,
   }),
 };
 const chosen = process.argv.slice(2);
