@@ -18,7 +18,7 @@ concurrency:
 
 env:
   # The revision of huggingface.co/kevinzhow/mili-tts the page serves. The checksums below belong to it.
-  WEIGHTS: e6f3eb60c0ccc0798d35f62d72ef916eb3c20cff
+  WEIGHTS: d99eda12548c8166872a001dd1f276286a08adad
   WASM_BINDGEN: 0.2.130
 
 jobs:
@@ -41,15 +41,17 @@ jobs:
       - name: Download the weights
         working-directory: ${{ runner.temp }}
         run: |
-          for file in mili-tts-zh/mili-tts-zh-duo-q8_0.gguf mili-yomi-zh/mili-yomi-zh-q4_1.gguf; do
+          for file in mili-tts-zh/mili-tts-zh-suqing-q8_0.gguf mili-tts-zh/mili-tts-zh-luchuan-q8_0.gguf mili-tts-zh/mili-tts-zh-linxi-q8_0.gguf mili-yomi-zh/mili-yomi-zh-q4_1.gguf; do
             curl -fsSLO --retry 3 "https://huggingface.co/kevinzhow/mili-tts/resolve/$WEIGHTS/$file"
           done
           sha256sum --check <<'SUMS'
-          55d24491d83b1b980ed44ccd10b2164ae85eec790830e4600be697d961c8ab4b  mili-tts-zh-duo-q8_0.gguf
+          4bb9cca9b5d9ebbce627920893adddd4f0a4cd34e7c550fa536871c3f342db2b  mili-tts-zh-suqing-q8_0.gguf
+          52a472d3fd8bb9e5ace8933175054f165fe993551ee9b67573cf2f334b129ddc  mili-tts-zh-luchuan-q8_0.gguf
+          da0a7b9c4b30d4b363b5b02187fe316e71d80d660d1d8cbb46a58a53bbb7bc97  mili-tts-zh-linxi-q8_0.gguf
           7dc78a5d8e5f6b6b7859f724ca53c3cd6666f760fd0d9bf8d4330fc971e34476  mili-yomi-zh-q4_1.gguf
           SUMS
       - name: Build the page
-        run: node web/build.mjs "$RUNNER_TEMP/mili-yomi-zh-q4_1.gguf" "$RUNNER_TEMP/mili-tts-zh-duo-q8_0.gguf"
+        run: node web/build.mjs "$RUNNER_TEMP/mili-yomi-zh-q4_1.gguf" "$RUNNER_TEMP/mili-tts-zh-suqing-q8_0.gguf" "$RUNNER_TEMP/mili-tts-zh-luchuan-q8_0.gguf" "$RUNNER_TEMP/mili-tts-zh-linxi-q8_0.gguf"
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web/dist

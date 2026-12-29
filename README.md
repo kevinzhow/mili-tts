@@ -9,14 +9,14 @@
 <p align="center">
   <a href="LICENSE"><img alt="Code license: Apache-2.0" src="assets/badges/license.svg"></a>
   <img alt="Parameters: 4.5M" src="assets/badges/parameters.svg">
-  <a href="https://huggingface.co/kevinzhow/mili-tts"><img alt="Weights: 3.1 MB int4" src="assets/badges/weights.svg"></a>
+  <a href="https://huggingface.co/kevinzhow/mili-tts"><img alt="Weights: 5.1 MB a voice" src="assets/badges/weights.svg"></a>
   <a href="https://kevinzhow.github.io/mili-tts/"><img alt="Runs in the browser: demo" src="assets/badges/browser.svg"></a>
   <img alt="Python 3.11 or later" src="assets/badges/python.svg">
 </p>
 
-The weights are at [kevinzhow/mili-tts](https://huggingface.co/kevinzhow/mili-tts) on Hugging Face: the voice model with a female and a male voice, `suqing` and `luchuan` (`3.1 MB` in `Q4_1`, `5.1 MB` in `Q8_0`), and `mili-yomi-zh`, the model that picks the readings of polyphones and the pauses (`2.0 MB` in `Q4_1`). The 165-speaker base checkpoint for training your own voice is there too. Code, models and voices are Apache-2.0, for commercial use as well.
+The weights are at [kevinzhow/mili-tts](https://huggingface.co/kevinzhow/mili-tts) on Hugging Face: three voices, each a model file of its own of `5.1 MB` (`Q8_0`), `suqing` and `linxi` (female) and `luchuan` (male), and `mili-yomi-zh`, the model that picks the readings of polyphones and the pauses (`2.0 MB` in `Q4_1`). The 165-speaker base checkpoint for training your own voice is there too. Code, models and voices are Apache-2.0, for commercial use as well.
 
-中文简介：`mili-tts` 是一个面向端侧的轻量级中文语音合成系统。它包括零外部依赖的纯 Rust 中文前端 `zh_frontend`、可选的 `2.0 MB` 多音字与停顿模型 `mili-yomi-zh`，以及一个 `3.1 MB`（`Q4_1`）、内含一女一男两个声音的声音模型。在浏览器里单线程合成约为实时的 `44` 倍（Ryzen 7 8845HS，支持 relaxed SIMD 的浏览器）。代码、模型和声音都以 Apache-2.0 许可开放，可以商用。
+中文简介：`mili-tts` 是一个面向端侧的轻量级中文语音合成系统。它包括零外部依赖的纯 Rust 中文前端 `zh_frontend`、可选的 `2.0 MB` 多音字与停顿模型 `mili-yomi-zh`，以及三个声音：苏晴、林溪（女声）和陆川（男声），每个声音是一个 `5.1 MB`（`Q8_0`）的模型文件。在浏览器里单线程合成约为实时的 `30` 倍（Ryzen 7 8845HS，支持 relaxed SIMD 的浏览器）。代码、模型和声音都以 Apache-2.0 许可开放，可以商用。
 
 ## Benchmarks
 
@@ -25,20 +25,20 @@ The CPP test set asks for the reading of one polyphone in each of 10,254 sentenc
 <p align="center"><img src="assets/benchmarks-accuracy.png" alt="Polyphones misread: 19.8% with the commonest reading, 6.3% with zh_frontend, 1.5% with mili-yomi-zh" width="560"></p>
 
 <table><tr>
-<td><img src="assets/benchmarks-quality.png" alt="Character error rate of the speech of both voices" width="420"></td>
+<td><img src="assets/benchmarks-quality.png" alt="Character error rate of the speech of the three voices" width="420"></td>
 <td><img src="assets/benchmarks-speed.png" alt="Times faster than real time in the browser and natively" width="420"></td>
 </tr></table>
 
-| | `Q8_0` | `Q4_1` |
-|---|---:|---:|
-| Size of the voice model, both voices | `4.82 MiB` | `2.96 MiB` |
-| Character error rate, everyday sentences (`test-zh`), `suqing` / `luchuan` | `1.51%` / `1.63%` | `1.49%` / `1.63%` |
-| Character error rate, repeats and tongue twisters (`hardcase`), `suqing` / `luchuan` | `6.34%` / `6.80%` | `6.21%` / `6.66%` |
-| Times faster than real time, browser with relaxed SIMD | n/a | `43.8×` |
-| Times faster than real time, browser with SIMD | n/a | `30.1×` |
-| Times faster than real time, native x86-64 | `29.1×` | see [below](#measurements-in-detail) |
+| `Q8_0` files | |
+|---|---:|
+| Size of one voice | `4.82 MiB` |
+| Character error rate, everyday sentences (`test-zh`), `suqing` / `luchuan` / `linxi` | `1.53%` / `1.70%` / `1.49%` |
+| Character error rate, repeats and tongue twisters (`hardcase`), `suqing` / `luchuan` / `linxi` | `6.22%` / `6.55%` / `6.58%` |
+| Times faster than real time, browser with relaxed SIMD | `31.5×` |
+| Times faster than real time, browser with SIMD | `29.6×` |
+| Times faster than real time, native x86-64 | `26.5×` |
 
-In the browser both models and the frontend together take 72 MiB of WebAssembly memory. The full measurements are [further down](#measurements-in-detail).
+In the browser one voice, `mili-yomi-zh` and the frontend together take 72 MiB of WebAssembly memory. The full measurements are [further down](#measurements-in-detail).
 
 ## Architecture
 
@@ -57,12 +57,10 @@ The [kevinzhow/mili-tts](https://huggingface.co/kevinzhow/mili-tts) repository f
 ```text
 kevinzhow/mili-tts/
 ├── mili-tts-zh/
-│   ├── mili-tts-zh-duo-q8_0.gguf        # 4.82 MiB, bundled suqing (female) + luchuan (male)
-│   ├── mili-tts-zh-duo-q4_1.gguf        # 2.96 MiB, bundled suqing (female) + luchuan (male)
-│   ├── mili-tts-zh-suqing-q8_0.gguf     # 4.82 MiB, standalone female voice
-│   ├── mili-tts-zh-suqing-q4_1.gguf     # 2.96 MiB, standalone female voice
-│   ├── mili-tts-zh-luchuan-q8_0.gguf    # 4.82 MiB, standalone male voice
-│   └── mili-tts-zh-luchuan-q4_1.gguf    # 2.96 MiB, standalone male voice
+│   ├── mili-tts-zh-suqing-q8_0.gguf     # 4.82 MiB, female voice
+│   ├── mili-tts-zh-luchuan-q8_0.gguf    # 4.82 MiB, male voice
+│   ├── mili-tts-zh-linxi-q8_0.gguf      # 4.82 MiB, female voice
+│   └── ...                              # the same voices in Q4_1 (2.96 MiB) and F16 (8.81 MiB)
 ├── mili-yomi-zh/
 │   ├── mili-yomi-zh-q8_0.gguf           # 2.86 MiB, v2 neural polyphone + prosody frontend
 │   └── mili-yomi-zh-q4_1.gguf           # 1.88 MiB, v2 neural polyphone + prosody frontend
@@ -72,8 +70,8 @@ kevinzhow/mili-tts/
     └── replay/                          # manifest.jsonl + wav24/ (1,155 clips for add-voice)
 ```
 
-- **Native desktop, server, and mobile (`x86_64` and `ARM64`).** Use `Q8_0` (`4.82 MiB` acoustic, `2.86 MiB` yomi) for peak 1-core CPU speed (`25.1x RT` synth, `22.4x RT` end-to-end).
-- **Browser, WebAssembly.** The demo uses `Q8_0` for the voice (`4.82 MiB`) and `Q4_1` for yomi (`1.88 MiB`). `Q4_1` for the voice (`2.96 MiB`) is for the smallest download. A speech recognizer understands both equally well, but `Q4_1` moves the timing: over 30 held-out sentences the sound lengths differ from `F16` by `45.9 ms` on average, against `5.3 ms` for `Q8_0`, and it sounds less natural.
+- **Native desktop, server, and mobile (`x86_64` and `ARM64`).** Use `Q8_0` (`4.82 MiB` acoustic, `2.86 MiB` yomi) for the best speed on one CPU core.
+- **Browser, WebAssembly.** The demo uses `Q8_0` for the voices (`4.82 MiB` each, loaded when chosen) and `Q4_1` for yomi (`1.88 MiB`). A voice in `Q4_1` is `2.96 MiB`, but that moves the timing: over 30 held-out sentences of the earlier two-voice model the sound lengths differed from `F16` by `45.9 ms` on average, against `5.3 ms` for `Q8_0`, and it sounded less natural.
 
 ## Mandarin `zh-l1-1` symbol inventory
 
@@ -101,20 +99,18 @@ Measured in release mode with zero C, C++, Python, or ONNX runtime dependencies.
 | `mili-yomi-zh` v2 (`6L d=192 ff=512`, `Q8_0`) | `2.69M` | `2.86 MiB` | `98.55%` | `93.00%` | `100%` |
 | `mili-yomi-zh` v2 (`6L d=192 ff=512`, `Q4_1`) | `2.69M` | `1.88 MiB` | `98.53%` | `93.00%` | `100%` |
 
-### Official `Seed-TTS-eval` Mandarin CER benchmark (Pure Apache-2.0 Duo)
+### Official `Seed-TTS-eval` Mandarin CER benchmark
 
 Evaluated end-to-end with Rust `chibi-runtime`, `zh_frontend` (`conf-guard(0.80)`), and `mili-yomi-zh` v2 with zero Python inference and zero train-validation overlap. Audio is transcribed and scored with `FunASR paraformer-zh` using the `lang="zh"` rules from [BytedanceSpeech/seed-tts-eval](https://github.com/BytedanceSpeech/seed-tts-eval).
 
-| Voice | Quantization | Size | `test-zh` (2,020) Micro CER | `test-zh` Pinyin PER (tone / toneless) | `hardcase` (400) Micro CER | 1-core median RTF (synth / E2E) | Hygiene (NaN / clip / fail) |
-|---|---|---:|---:|---:|---:|---:|---|
-| `suqing` (female) | `Q8_0` | `4.82 MiB` | `1.514%` | `0.684% / 0.390%` | `6.341%` | `0.0398` (`25.1x RT`) / `0.0447` (`22.4x RT`) | `0 / 0 / 0` |
-| `suqing` (female) | `Q4_1` | `2.96 MiB` | `1.488%` | `0.651% / 0.386%` | `6.212%` | `0.1213` (`8.2x RT`) / `0.1257` (`8.0x RT`) | `0 / 0 / 0` |
-| `luchuan` (male) | `Q8_0` | `4.82 MiB` | `1.625%` | `0.790% / 0.438%` | `6.801%` | `0.0398` (`25.1x RT`) / `0.0447` (`22.4x RT`) | `0 / 0 / 0` |
-| `luchuan` (male) | `Q4_1` | `2.96 MiB` | `1.633%` | `0.774% / 0.433%` | `6.663%` | `0.1213` (`8.2x RT`) / `0.1257` (`8.0x RT`) | `0 / 0 / 0` |
+| Voice (`Q8_0`) | Size | `test-zh` (2,020) Micro CER | `test-zh` Pinyin PER (tone / toneless) | `hardcase` (400) Micro CER | Times faster than real time, 1 core (synth / with frontend) | Hygiene (NaN / clip / fail) |
+|---|---|---:|---:|---:|---:|---|
+| `suqing` (female) | `4.82 MiB` | `1.533%` | `0.738% / 0.381%` | `6.222%` | `29.0×` / `28.1×` | `0 / 0 / 0` |
+| `luchuan` (male) | `4.82 MiB` | `1.704%` | `0.873% / 0.457%` | `6.554%` | `30.5×` / `29.5×` | `0 / 0 / 0` |
+| `linxi` (female) | `4.82 MiB` | `1.493%` | `0.722% / 0.381%` | `6.578%` | `28.8×` / `27.9×` | `0 / 0 / 0` |
 
-- **Held-out duo test (`174` utterances).** `mili-tts-zh-duo-q4_1.gguf` achieves `2.921%` micro CER (vs `2.836%` teacher WAV ceiling; expressive prose `0.596%` `suqing` and `0.778%` `luchuan`, both `0.000%` toneless PER) and `100%` (`174/174`) ECAPA speaker separation (`0.9874` own-speaker cosine, minimum margin `+0.0212`).
-- **1-core CPU footprint (an earlier run than the one [at the top](#benchmarks), with lower speeds; use it to compare the two formats; 5-pass interleaved, `RAYON_NUM_THREADS=1`).** `Q8_0` loads in `1.20 ms` with `78.4 MiB` peak RSS (`25.1x RT` synth, `22.4x RT` E2E); `Q4_1` loads in `0.69 ms` with `78.4 MiB` peak RSS (`8.2x RT` synth, `8.0x RT` E2E).
-- **Audio hygiene.** Across `10,036` real-Rust synthesized utterances, `0` errors, `0` NaN/Inf, `0` clipping (`> 0.999`), and `0` `<unk>` tokens were observed.
+- **1-core CPU footprint.** 20 sentences, median of 5 passes, `RAYON_NUM_THREADS=1`: `78 MiB` peak RSS with `suqing` and `mili-yomi-zh` loaded.
+- **Audio hygiene.** Across `7,522` synthesized utterances, no errors, no NaN, no clipping (`> 0.999`) and no `<unk>` tokens were observed.
 
 ### Tone-contour QC gate and voice enrollment
 
@@ -274,10 +270,10 @@ Dataset preparation and profiling helpers live in `scripts/`:
 
 ## Demo page
 
-The [demo](https://kevinzhow.github.io/mili-tts/) in `web/` runs the frontend, `mili-yomi-zh` and the voice model as one WebAssembly module in a web worker. The text is not sent anywhere. To build it, install the `wasm32-unknown-unknown` target and `wasm-bindgen` 0.2.130, download the voice model in `Q8_0` and `mili-yomi-zh` in `Q4_1` from Hugging Face and serve `web/dist`:
+The [demo](https://kevinzhow.github.io/mili-tts/) in `web/` runs the frontend, `mili-yomi-zh` and the voice model as one WebAssembly module in a web worker. The text is not sent anywhere. To build it, install the `wasm32-unknown-unknown` target and `wasm-bindgen` 0.2.130, download the voices in `Q8_0` and `mili-yomi-zh` in `Q4_1` from Hugging Face and serve `web/dist`:
 
 ```sh
-node web/build.mjs mili-yomi-zh-q4_1.gguf mili-tts-zh-duo-q8_0.gguf
+node web/build.mjs mili-yomi-zh-q4_1.gguf mili-tts-zh-{suqing,luchuan,linxi}-q8_0.gguf
 python -m http.server --directory web/dist
 ```
 

@@ -8,7 +8,7 @@ GREY, GREEN = "#4a554f", "#1f8055"
 BADGES = {
     "license": ("license", "Apache-2.0"),
     "parameters": ("parameters", "4.5M"),
-    "weights": ("weights", "3.1 MB int4"),
+    "weights": ("weights", "5.1 MB a voice"),
     "browser": ("runs in the browser", "demo"),
     "python": ("python", "3.11"),
 }
