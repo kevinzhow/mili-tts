@@ -15,12 +15,28 @@ zh_frontend/target/
 # Data, training runs, and binary artifacts
 /data/
 /runs/
+runs/
+artifacts/
 *.pt
 *.pth
+*.ckpt
 *.safetensors
 *.gguf
+*.onnx
+*.npy
+*.npz
+*.pkl
 *.wav
 *.mp3
 *.flac
-*.tar.zst
+*.aac
+*.tar*
+*.zst
 *.zip
+*.TextGrid
+*.log
+
+# Secrets and local environment files
+*.env
+.env*
+secrets/
