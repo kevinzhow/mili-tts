@@ -13,7 +13,7 @@ fn is_terminal_punct(ch: char) -> bool {
 }
 
 fn is_clause_punct(ch: char) -> bool {
-    matches!(ch, '；' | '：' | '，' | '、' | '—' | ';' | ',')
+    matches!(ch, '；' | '：' | '，' | '、' | '—' | ';' | ',' | '～' | '~')
 }
 
 fn is_closing_quote_or_bracket(ch: char) -> bool {
@@ -88,6 +88,14 @@ fn split_long_sentence_with_spans(slice: SentenceSlice, max_chars: usize) -> Vec
         let mut split_at = None;
         for idx in (min_pos..limit).rev() {
             if is_clause_punct(chars[idx]) {
+                if matches!(chars[idx], '~' | '～')
+                    && idx > 0
+                    && chars[idx - 1].is_ascii_digit()
+                    && idx + 1 < chars.len()
+                    && chars[idx + 1].is_ascii_digit()
+                {
+                    continue;
+                }
                 split_at = Some(idx + 1);
                 break;
             }
