@@ -1,4 +1,4 @@
-import { cells, loudness, wav } from "./reading.js";
+import { cells, loudness, rest, rested, wav } from "./reading.js";
 
 const $ = (id) => document.getElementById(id);
 const form = $("speak"), field = $("text"), button = $("go"), rice = $("rice"), note = $("note"), save = $("save");
@@ -54,15 +54,17 @@ worker.onerror = () => { note.textContent = words.old; label(words.unable, true)
 function heard(data) {
   if (data.type === "read") {
     if (!data.sentences.length) { note.textContent = words.nothing; return finish(); }
-    run.sentences = data.sentences.map((sentence) => show(sentence));
+    run.sentences = data.sentences.map((sentence, i) => ({ ...show(sentence), rest: rest(run.text, sentence, data.sentences[i + 1]) / run.speed }));
   } else if (data.type === "audio") {
-    const { index, audio, durations, took } = data;
+    const { index, durations, took } = data, audio = rested(data.audio, run.sentences[index].rest, sampleRate, hop);
+    durations[durations.length - 1] += (audio.length - data.audio.length) / hop;
     run.took += took;
+    run.made += data.audio.length / sampleRate;
     run.audio.push(audio);
     fill(run.sentences[index], audio, durations);
     play(run.sentences[index], audio);
     const seconds = run.audio.reduce((sum, part) => sum + part.length, 0) / sampleRate;
-    note.textContent = words.took(seconds.toFixed(1), Math.round(run.took), Math.round((seconds * 1000) / Math.max(run.took, 1)));
+    note.textContent = words.took(seconds.toFixed(1), Math.round(run.took), Math.round((run.made * 1000) / Math.max(run.took, 1)));
   } else if (data.type === "done") {
     run.complete = true;
     if (save.href) URL.revokeObjectURL(save.href);
@@ -164,13 +166,13 @@ form.onsubmit = async (event) => {
   const text = field.value.trim();
   if (!text) { field.focus(); return; }
   context ??= new AudioContext();
-  const id = ++runs;
-  run = { id, text, sentences: [], audio: [], sources: [], took: 0, end: 0, complete: false };
+  const id = ++runs, speed = Number($("speed").value);
+  run = { id, text, speed, sentences: [], audio: [], sources: [], took: 0, made: 0, end: 0, complete: false };
   rice.replaceChildren();
   save.hidden = true;
   label(words.stop);
   await context.resume();
-  if (run?.id === id) worker.postMessage({ type: "speak", id, text, voice: Number(form.elements.voice?.value ?? 0), speed: Number($("speed").value), pitch: (Number($("pitch").value) * Math.LN2) / 12 });
+  if (run?.id === id) worker.postMessage({ type: "speak", id, text, voice: Number(form.elements.voice?.value ?? 0), speed, pitch: (Number($("pitch").value) * Math.LN2) / 12 });
 };
 
 for (const sample of document.querySelectorAll("#samples button")) {

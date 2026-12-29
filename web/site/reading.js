@@ -32,6 +32,29 @@ export function cells(text, { symbols, tones, pinyin, symbol_spans: spans }) {
   return out;
 }
 
+/**
+ * Silence between the last sound of a sentence and the end of its audio, in seconds, when `next` follows it; 0 leaves the audio as it is.
+ * Each sentence is spoken on its own, so the model gives its end about .1 s, however it ends; within a sentence a comma gets about .45 s.
+ * The next sentence brings .13 to .27 s more.
+ */
+export function rest(text, { symbols, symbol_spans: spans }, next) {
+  const ends = spans.findLast(Boolean)?.utf16_end, begins = next?.symbol_spans.find(Boolean)?.utf16_start;
+  if (begins === undefined) return 0;
+  if (/[\n\r]/.test(text.slice(ends, begins))) return 0.75;
+  const mark = symbols.at(-2);
+  return /^[.!?…]$/.test(mark) ? 0.5 : /^[,;]$/.test(mark) ? 0.25 : 0; // a sentence that is too long is cut, at a comma if it has one
+}
+
+/** `audio` with silence added until nothing sounds in its last `seconds`, in whole frames of `hop` samples. */
+export function rested(audio, seconds, sampleRate, hop) {
+  const size = sampleRate / 100, loud = loudness(audio, size), last = loud.findLastIndex((v) => v > 0.04);
+  const frames = Math.ceil(((last + 1) * size + seconds * sampleRate - audio.length) / hop);
+  if (!seconds || frames <= 0) return audio;
+  const out = new Float32Array(audio.length + frames * hop);
+  out.set(audio);
+  return out;
+}
+
 /** Loudness from 0 to 1 of every `size` samples of `audio`. */
 export function loudness(audio, size) {
   const out = [];
