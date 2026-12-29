@@ -52,6 +52,7 @@ output { min-width: 4.2em; font-variant-numeric: tabular-nums }
 
 #samples { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px }
 #samples button { border: 0; border-radius: 22px; min-height: 44px; padding: 8px 18px; background: var(--deep); color: var(--grain); font: 600 16px/1.5 var(--words); text-align: left; cursor: pointer }
+#samples small { display: block; font: 500 14px/1.45 var(--words); color: #cfe3d8 }
 #samples button:hover { background: #0d3a28 }
 
 main > section:not(.stage) { padding-block: 44px 0 }

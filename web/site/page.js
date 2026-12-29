@@ -3,7 +3,31 @@ import { cells, loudness, wav } from "./reading.js";
 const $ = (id) => document.getElementById(id);
 const form = $("speak"), field = $("text"), button = $("go"), rice = $("rice"), note = $("note"), save = $("save");
 const FRAMES_A_GRAIN = 3;
-const VOICES = { suqing: "女声", luchuan: "男声" }; // the name on the page of each voice in the model file
+const WORDS = {
+  zh: {
+    voices: { suqing: "女声", luchuan: "男声" }, // the name on the page of each voice in the model file
+    download: (percent) => `下载模型 ${percent}%`, prepare: "正在准备", speak: "读出来", stop: "停止", failed: "加载失败", unable: "无法运行",
+    ready: "模型准备好了，合成全在这台设备上完成。",
+    unread: (why) => `没读出来：${why}`,
+    unloaded: (why) => `模型没有加载成功：${why}。刷新页面再试一次。`,
+    old: "这个浏览器运行不了演示，换新版的 Chrome、Edge、Firefox 或 Safari 试试。",
+    nothing: "这段文字里没有可以读的内容。",
+    took: (seconds, ms, times) => `${seconds} 秒的声音，合成用了 ${ms} 毫秒，是实时的 ${times} 倍。`,
+    speed: (v) => `${v} 倍`, pitch: (v) => (v ? `${v} 半音` : "原声"),
+  },
+  en: {
+    voices: { suqing: "Female", luchuan: "Male" },
+    download: (percent) => `Downloading ${percent}%`, prepare: "Getting ready", speak: "Read aloud", stop: "Stop", failed: "Not loaded", unable: "Cannot run",
+    ready: "The models are ready. All the work happens on this device.",
+    unread: (why) => `This could not be read: ${why}`,
+    unloaded: (why) => `The models did not load: ${why}. Reload the page to try again.`,
+    old: "This browser cannot run the demo. Try a recent Chrome, Edge, Firefox or Safari.",
+    nothing: "There is nothing to read in this text. It has to be Chinese.",
+    took: (seconds, ms, times) => `${seconds} seconds of speech, made in ${ms} ms: ${times} times faster than real time.`,
+    speed: (v) => `${v}×`, pitch: (v) => (v ? `${v} st` : "Normal"),
+  },
+};
+const words = WORDS[document.documentElement.lang === "en" ? "en" : "zh"];
 
 const worker = new Worker("worker.js", { type: "module" });
 let sampleRate = 24000, hop = 256, ready = false;
@@ -12,24 +36,24 @@ let context = null, run = null, runs = 0;
 const label = (text, disabled = false) => { button.textContent = text; button.disabled = disabled; };
 
 worker.onmessage = ({ data }) => {
-  if (data.type === "progress") label(data.done < 1 ? `下载模型 ${Math.floor(data.done * 100)}%` : "正在准备", true);
+  if (data.type === "progress") label(data.done < 1 ? words.download(Math.floor(data.done * 100)) : words.prepare, true);
   else if (data.type === "ready") {
     ({ sampleRate, hop } = data);
     ready = true;
     offer(data.voices);
-    label("读出来");
-    note.textContent = "模型准备好了，合成全在这台设备上完成。";
+    label(words.speak);
+    note.textContent = words.ready;
   } else if (data.type === "error") {
     if (data.id && data.id !== run?.id) return;
-    note.textContent = data.id ? `没读出来：${data.message}` : `模型没有加载成功：${data.message}。刷新页面再试一次。`;
-    if (ready) finish(); else label("加载失败", true);
+    note.textContent = data.id ? words.unread(data.message) : words.unloaded(data.message);
+    if (ready) finish(); else label(words.failed, true);
   } else if (data.id === run?.id) heard(data);
 };
-worker.onerror = () => { note.textContent = "这个浏览器运行不了演示，换新版的 Chrome、Edge、Firefox 或 Safari 试试。"; label("无法运行", true); };
+worker.onerror = () => { note.textContent = words.old; label(words.unable, true); };
 
 function heard(data) {
   if (data.type === "read") {
-    if (!data.sentences.length) { note.textContent = "这段文字里没有可以读的内容。"; return finish(); }
+    if (!data.sentences.length) { note.textContent = words.nothing; return finish(); }
     run.sentences = data.sentences.map((sentence) => show(sentence));
   } else if (data.type === "audio") {
     const { index, audio, durations, took } = data;
@@ -38,7 +62,7 @@ function heard(data) {
     fill(run.sentences[index], audio, durations);
     play(run.sentences[index], audio);
     const seconds = run.audio.reduce((sum, part) => sum + part.length, 0) / sampleRate;
-    note.textContent = `${seconds.toFixed(1)} 秒的声音，合成用了 ${Math.round(run.took)} 毫秒，是实时的 ${Math.round((seconds * 1000) / Math.max(run.took, 1))} 倍。`;
+    note.textContent = words.took(seconds.toFixed(1), Math.round(run.took), Math.round((seconds * 1000) / Math.max(run.took, 1)));
   } else if (data.type === "done") {
     run.complete = true;
     if (save.href) URL.revokeObjectURL(save.href);
@@ -54,7 +78,7 @@ function offer(voices) {
     const choice = document.createElement("label"), input = document.createElement("input");
     Object.assign(input, { type: "radio", name: "voice", value: i, checked: i === 0 });
     input.onchange = () => { if (rice.firstChild) { if (run) finish(); form.requestSubmit(); } };
-    choice.append(input, VOICES[name] ?? name);
+    choice.append(input, words.voices[name] ?? name);
     return choice;
   }));
   $("voices").hidden = false;
@@ -130,7 +154,7 @@ function finish() {
   for (const box of rice.querySelectorAll(".now")) box.classList.remove("now");
   worker.postMessage({ type: "stop" });
   run = null;
-  label("读出来");
+  label(words.speak);
 }
 
 form.onsubmit = async (event) => {
@@ -144,20 +168,24 @@ form.onsubmit = async (event) => {
   run = { id, text, sentences: [], audio: [], sources: [], took: 0, end: 0, complete: false };
   rice.replaceChildren();
   save.hidden = true;
-  label("停止");
+  label(words.stop);
   await context.resume();
   if (run?.id === id) worker.postMessage({ type: "speak", id, text, voice: Number(form.elements.voice?.value ?? 0), speed: Number($("speed").value), pitch: (Number($("pitch").value) * Math.LN2) / 12 });
 };
 
 for (const sample of document.querySelectorAll("#samples button")) {
   sample.onclick = () => {
-    field.value = sample.textContent;
+    field.value = (sample.querySelector("[lang]") ?? sample).textContent;
     if (run) finish();
     form.requestSubmit();
   };
 }
-for (const [id, print] of [["speed", (v) => `${v.toFixed(1)} 倍`], ["pitch", (v) => (v ? `${v > 0 ? "+" : "−"}${Math.abs(v)} 半音` : "原声")]]) {
+for (const [id, print] of [["speed", (v) => words.speed(v.toFixed(1))], ["pitch", (v) => words.pitch(v && `${v > 0 ? "+" : "−"}${Math.abs(v)}`)]]) {
   const update = () => { $(`${id}-value`).textContent = print(Number($(id).value)); };
   $(id).oninput = update;
   update();
 }
+
+// The choice of a language holds for the next visit.
+const other = document.querySelector("[data-language]");
+other.addEventListener("click", () => { try { localStorage.language = other.dataset.language; } catch { /* no storage in some private windows */ } });

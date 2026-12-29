@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mili-tts: Chinese speech from a grain of rice</title>
+<meta name="description" content="Type a sentence in Chinese and your browser reads it aloud. The voice model is 3.1 MB. No server takes part.">
+<meta property="og:title" content="mili-tts: Chinese speech from a grain of rice">
+<meta property="og:description" content="Type a sentence in Chinese and your browser reads it aloud. The voice model is 3.1 MB. No server takes part.">
+<meta property="og:image" content="https://kevinzhow.github.io/mili-tts/banner.png">
+<meta name="theme-color" content="#1c6b4a">
+<link rel="alternate" hreflang="zh" href="https://kevinzhow.github.io/mili-tts/">
+<link rel="alternate" hreflang="en" href="https://kevinzhow.github.io/mili-tts/en.html">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+
+<header>
+  <a class="name" href="en.html"><img src="icon.png" alt="" width="36" height="36">mili-tts</a>
+  <a href="https://huggingface.co/kevinzhow/mili-tts">Models</a>
+  <a href="https://github.com/kevinzhow/mili-tts">GitHub</a>
+  <a href="./" hreflang="zh" lang="zh-Hans" data-language="zh">中文</a>
+</header>
+
+<main>
+  <section class="stage">
+    <h1>Chinese speech from a grain of rice</h1>
+    <p class="lead">Type a sentence in Mandarin Chinese and your browser reads it aloud. The text never leaves this device.</p>
+    <form id="speak">
+      <label class="hidden" for="text">Chinese text to read</label>
+      <textarea id="text" lang="zh-Hans" rows="2" maxlength="400" spellcheck="false">一行人去中国银行，重新办理重要业务。</textarea>
+      <div class="controls">
+        <fieldset id="voices" hidden><legend class="hidden">Voice</legend></fieldset>
+        <label>Speed <input id="speed" type="range" min="0.6" max="1.6" step="0.1" value="1"><output id="speed-value" for="speed"></output></label>
+        <label>Pitch <input id="pitch" type="range" min="-6" max="6" step="1" value="0"><output id="pitch-value" for="pitch"></output></label>
+        <button id="go" disabled>Downloading</button>
+      </div>
+    </form>
+    <div id="rice" lang="zh-Hans" aria-live="off"></div>
+    <p class="status"><span id="note" role="status">The first visit downloads about 8 MB, which then stays on this device.</span> <a id="save" download="mili-tts.wav" hidden>Save WAV</a></p>
+    <div id="samples">
+      <button type="button"><span lang="zh-Hans">一行人去中国银行，行长出来迎接。</span><small>A party goes to the Bank of China; its president comes out to greet them.</small></button>
+      <button type="button"><span lang="zh-Hans">吉他弹得真好，掌声响了很久。</span><small>The guitar was played so well, the applause went on and on.</small></button>
+      <button type="button"><span lang="zh-Hans">红凤凰，粉凤凰，红粉凤凰，花凤凰。</span><small>Red phoenix, pink phoenix: a tongue twister.</small></button>
+      <button type="button"><span lang="zh-Hans">你吃饭了吗？外面下雨了，记得带伞。</span><small>Have you eaten? It is raining, take an umbrella.</small></button>
+    </div>
+  </section>
+
+  <section class="facts">
+    <div><strong>3.1 MB</strong><p>The size of the voice model, with 4.5 million parameters.</p></div>
+    <div><strong>98.5%</strong><p>Characters with several readings that are read right, in a public test of 10,254 sentences.</p></div>
+    <div><strong>1.5%</strong><p>Characters a speech recognizer mishears from the female voice, in a public test of 2,020 sentences. Male voice: 1.6%.</p></div>
+  </section>
+
+  <section>
+    <h2>How it reads</h2>
+    <p>First, numbers and symbols are written out as words and each character gets its pinyin. A small model settles the characters with several readings and places the pauses, and then the tones are adjusted to their neighbours. The voice model gives every sound its length, draws the pitch and makes 24 kHz audio.</p>
+    <a class="figure" href="architecture.png"><img src="architecture.png" alt="From text to speech: pinyin and tone changes, tokens, the five parts of the voice model, pitch and waveform" width="1800" height="1180" loading="lazy"></a>
+  </section>
+
+  <section>
+    <h2>Use it in your own project</h2>
+    <p>The Chinese front end and its model run in pure Rust, and the voice model is a GGUF file, so it runs on desktops, phones and in the browser. How to use it, how to train it and all the measurements are on <a href="https://github.com/kevinzhow/mili-tts">GitHub</a>.</p>
+  </section>
+
+  <section>
+    <h2>Two voices</h2>
+    <p>The female voice is called Su Qing, the male voice Lu Chuan. They are not real people: the open Qwen3-TTS designed them from a written description, and mili-tts was trained on recordings it made. The base model was trained on the public corpus AISHELL-3.</p>
+    <p>Code, models and both voices are open under Apache-2.0, for commercial use as well. You can also train a new voice on your own recordings, with the base model on <a href="https://huggingface.co/kevinzhow/mili-tts">Hugging Face</a>.</p>
+  </section>
+</main>
+
+<footer>The design of the voice model and its runtime come from <a href="https://github.com/simulacra-inc/chibi-tts">chibi-tts</a> and <a href="https://github.com/simulacra-inc/chibi-runtime">chibi-runtime</a>.</footer>
+<script type="module" src="page.js"></script>
+</html>
