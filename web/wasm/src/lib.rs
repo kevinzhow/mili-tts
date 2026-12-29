@@ -42,7 +42,7 @@ impl Speech {
 pub struct Mili {
     frontend: ZhFrontend,
     yomi: Option<MiliYomiZh>,
-    voice: Option<Model<'static>>,
+    voices: Vec<Model<'static>>,
 }
 
 impl Default for Mili {
@@ -55,7 +55,7 @@ impl Default for Mili {
 impl Mili {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Mili {
-        Mili { frontend: ZhFrontend::new(), yomi: None, voice: None }
+        Mili { frontend: ZhFrontend::new(), yomi: None, voices: Vec::new() }
     }
 
     /// Adds the polyphone and pause model; without it the frontend reads by its rules alone.
@@ -64,12 +64,13 @@ impl Mili {
         Ok(())
     }
 
-    /// The voice in the GGUF file written where `reserve` pointed. `reserve` and `wasm_memory` are chibi-tts's exports.
-    pub fn load_voice(&mut self) -> Result<(), JsError> {
+    /// Adds the voice model in the GGUF file written where `reserve` pointed, and gives its place among those that are loaded.
+    /// `reserve` and `wasm_memory` are chibi-tts's exports.
+    pub fn load_voice(&mut self) -> Result<usize, JsError> {
         let bytes = memory::take_reserved().ok_or_else(|| error("call reserve first"))?;
         let file = chibi_core::gguf::read(bytes).map_err(error)?;
-        self.voice = Some(Model::new(&file).map_err(error)?);
-        Ok(())
+        self.voices.push(Model::new(&file).map_err(error)?);
+        Ok(self.voices.len() - 1)
     }
 
     /// The sentences of `text` as JSON: `[{symbols, tones, pinyin, symbol_spans}]`.
@@ -81,14 +82,10 @@ impl Mili {
         serde_json::to_string(&sentences).map_err(|e| error(e.to_string()))
     }
 
-    /// Names of the voices in the file, in the order `speak` counts them.
-    pub fn voices(&self) -> Vec<String> {
-        self.voice.as_ref().map_or_else(Vec::new, |v| v.config.voices.clone())
-    }
-
-    /// Speaks one sentence that `read` gave.
-    pub fn speak(&self, symbols: Vec<String>, tones: &[u8], who: usize, speed: f32, pitch_shift: f32, seed: u32) -> Result<Speech, JsError> {
-        let voice = self.voice.as_ref().ok_or_else(|| error("call load_voice first"))?;
+    /// Speaks one sentence that `read` gave, with voice `who` of the model that `load_voice` called `model`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn speak(&self, symbols: Vec<String>, tones: &[u8], model: usize, who: usize, speed: f32, pitch_shift: f32, seed: u32) -> Result<Speech, JsError> {
+        let voice = self.voices.get(model).ok_or_else(|| error("call load_voice first"))?;
         let ids = symbols
             .iter()
             .map(|s| symbol_id(s).map(usize::from).ok_or_else(|| error(format!("unknown symbol {s}"))))
@@ -100,11 +97,11 @@ impl Mili {
     }
 
     pub fn sample_rate(&self) -> u32 {
-        self.voice.as_ref().map_or(24_000, |v| v.config.sample_rate as u32)
+        self.voices.first().map_or(24_000, |v| v.config.sample_rate as u32)
     }
 
     /// Samples of one frame.
     pub fn hop(&self) -> u32 {
-        self.voice.as_ref().map_or(256, |v| v.config.hop as u32)
+        self.voices.first().map_or(256, |v| v.config.hop as u32)
     }
 }
