@@ -5,7 +5,7 @@
 // Needs Rust with the wasm32-unknown-unknown target and the wasm-bindgen command of the version Cargo.toml pins.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +41,14 @@ for (const [build, features] of Object.entries({ simd: "+simd128", relaxed: "+si
   execFileSync("wasm-bindgen", ["--target", "web", "--no-typescript", "--remove-name-section", "--remove-producers-section", "--out-dir", out,
     join(target, "wasm32-unknown-unknown/release/mili_web.wasm")], { stdio: "inherit" });
   files[build] = { wasm: add(join(out, "mili_web_bg.wasm"), build, "wasm"), glue: add(join(out, "mili_web.js"), build, "js").name };
+}
+
+// A browser keeps the site's own files for ten minutes. With their contents in the address, a new page never meets an old script.
+const own = readdirSync(join(ROOT, "web/site")).filter((name) => /\.(js|css|html)$/.test(name)).sort();
+const version = createHash("sha256").update(own.map((name) => readFileSync(join(DIST, name), "utf8")).join("\0")).digest("hex").slice(0, 10);
+for (const name of own) {
+  const path = join(DIST, name);
+  writeFileSync(path, readFileSync(path, "utf8").replace(/(["'])((?:\.\/)?(?:page|reading|worker)\.js|style\.css)\1/g, `$1$2?${version}$1`));
 }
 writeFileSync(join(DIST, "files.json"), JSON.stringify(files, null, 1));
 console.log(files);
