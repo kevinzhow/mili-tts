@@ -8,13 +8,20 @@
 <meta property="og:description" content="写一句中文，它在你的浏览器里读出来。声音模型 3.1 MB，不经过服务器。">
 <meta property="og:image" content="https://kevinzhow.github.io/mili-tts/banner.png">
 <meta name="theme-color" content="#1c6b4a">
+<link rel="alternate" hreflang="zh" href="https://kevinzhow.github.io/mili-tts/">
+<link rel="alternate" hreflang="en" href="https://kevinzhow.github.io/mili-tts/en.html">
 <link rel="icon" href="icon.png">
+<script>
+  // In the language chosen last time, else English for a browser that is not set to Chinese
+  try { if ((localStorage.language ?? (navigator.languages.some((l) => /^zh/i.test(l)) ? "zh" : "en")) === "en") location.replace("en.html"); } catch {}
+</script>
 <link rel="stylesheet" href="style.css">
 
 <header>
   <a class="name" href="./"><img src="icon.png" alt="" width="36" height="36">mili-tts</a>
   <a href="https://huggingface.co/kevinzhow/mili-tts">模型</a>
   <a href="https://github.com/kevinzhow/mili-tts">GitHub</a>
+  <a href="en.html" hreflang="en" lang="en" data-language="en">English</a>
 </header>
 
 <main>
