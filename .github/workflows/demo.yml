@@ -18,7 +18,7 @@ concurrency:
 
 env:
   # The revision of huggingface.co/kevinzhow/mili-tts the page serves. The checksums below belong to it.
-  WEIGHTS: d99eda12548c8166872a001dd1f276286a08adad
+  WEIGHTS: 5e3e9c79d4d21f04d1265e3c804919a327c05246
   WASM_BINDGEN: 0.2.130
 
 jobs:
