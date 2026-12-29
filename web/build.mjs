@@ -1,6 +1,7 @@
 // Builds the demo page into web/dist: the wasm with and without relaxed SIMD, the model files and the site.
+// The page offers every voice of every file, in this order. It loads the first file at once and another when its voice is chosen.
 //
-//   node web/build.mjs <voice.gguf> <yomi.gguf>
+//   node web/build.mjs <yomi.gguf> <voice.gguf>...
 //
 // Needs Rust with the wasm32-unknown-unknown target and the wasm-bindgen command of the version Cargo.toml pins.
 import { execFileSync } from "node:child_process";
@@ -10,8 +11,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const [voice, yomi] = process.argv.slice(2);
-if (!yomi) throw new Error("usage: node web/build.mjs <voice.gguf> <yomi.gguf>");
+const [yomi, ...models] = process.argv.slice(2);
+if (!models.length) throw new Error("usage: node web/build.mjs <yomi.gguf> <voice.gguf>...");
 const ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const WASM = join(ROOT, "web/wasm"), DIST = join(ROOT, "web/dist"), WORK = join(WASM, "target");
 const CARGO = process.env.CARGO_HOME ?? join(homedir(), ".cargo");
@@ -30,7 +31,28 @@ function add(path, name, extension) {
   return { name: file, size: statSync(path).size };
 }
 
-const files = { voice: add(voice, "voice", "gguf"), yomi: add(yomi, "yomi", "gguf") };
+/** The names in the header of a voice file: a key, "array", "string", how many, and each with its length before it. */
+function voicesIn(path) {
+  const bytes = readFileSync(path), key = "chibi-tts.voices", at = bytes.indexOf(key) + key.length;
+  if (at < key.length || bytes.readUInt32LE(at) !== 9 || bytes.readUInt32LE(at + 4) !== 8) throw new Error(`${path} names no voices`);
+  const names = [];
+  for (let i = Number(bytes.readBigUInt64LE(at + 8)), from = at + 16; i > 0; i--) {
+    const end = from + 8 + Number(bytes.readBigUInt64LE(from));
+    names.push(bytes.toString("utf8", from + 8, end));
+    from = end;
+  }
+  return names;
+}
+
+const files = {
+  yomi: add(yomi, "yomi", "gguf"),
+  voices: models.flatMap((path) => {
+    const names = voicesIn(path), file = add(path, names.join("-"), "gguf");
+    return names.map((voice, who) => ({ voice, who, file }));
+  }),
+};
+const twice = files.voices.find(({ voice }, i) => files.voices.findIndex((v) => v.voice === voice) < i);
+if (twice) throw new Error(`two files hold the voice ${twice.voice}`);
 for (const [build, features] of Object.entries({ simd: "+simd128", relaxed: "+simd128,+relaxed-simd" })) {
   const target = join(WORK, build), out = join(WORK, `${build}-bindgen`);
   execFileSync("cargo", ["build", "--locked", "--release", "--target", "wasm32-unknown-unknown", "--target-dir", target], {

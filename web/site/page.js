@@ -5,12 +5,13 @@ const form = $("speak"), field = $("text"), button = $("go"), rice = $("rice"), 
 const FRAMES_A_GRAIN = 3;
 const WORDS = {
   zh: {
-    voices: { suqing: "女声", luchuan: "男声" }, // the name on the page of each voice in the model file
+    voices: { suqing: "女声", luchuan: "男声" }, // the name on the page of each voice in the model files
     download: (percent) => `下载模型 ${percent}%`, prepare: "正在准备", speak: "读出来", stop: "停止", failed: "加载失败", unable: "无法运行",
     ready: "模型准备好了，合成全在这台设备上完成。",
     unread: (why) => `没读出来：${why}`,
     unloaded: (why) => `模型没有加载成功：${why}。刷新页面再试一次。`,
     old: "这个浏览器运行不了演示，换新版的 Chrome、Edge、Firefox 或 Safari 试试。",
+    fetching: (percent) => `正在下载这个声音，${percent}%`,
     nothing: "这段文字里没有可以读的内容。",
     took: (seconds, ms, times) => `${seconds} 秒的声音，合成用了 ${ms} 毫秒，是实时的 ${times} 倍。`,
     speed: (v) => `${v} 倍`, pitch: (v) => (v ? `${v} 半音` : "原声"),
@@ -22,6 +23,7 @@ const WORDS = {
     unread: (why) => `This could not be read: ${why}`,
     unloaded: (why) => `The models did not load: ${why}. Reload the page to try again.`,
     old: "This browser cannot run the demo. Try a recent Chrome, Edge, Firefox or Safari.",
+    fetching: (percent) => `Downloading this voice, ${percent}%`,
     nothing: "There is nothing to read in this text. It has to be Chinese.",
     took: (seconds, ms, times) => `${seconds} seconds of speech, made in ${ms} ms: ${times} times faster than real time.`,
     speed: (v) => `${v}×`, pitch: (v) => (v ? `${v} st` : "Normal"),
@@ -45,6 +47,7 @@ worker.onmessage = ({ data }) => {
     note.textContent = words.ready;
   } else if (data.type === "error") {
     if (data.id && data.id !== run?.id) return;
+    if (run) run.fetching = false;
     note.textContent = data.id ? words.unread(data.message) : words.unloaded(data.message);
     if (ready) finish(); else label(words.failed, true);
   } else if (data.id === run?.id) heard(data);
@@ -52,10 +55,12 @@ worker.onmessage = ({ data }) => {
 worker.onerror = () => { note.textContent = words.old; label(words.unable, true); };
 
 function heard(data) {
-  if (data.type === "read") {
+  if (data.type === "fetch") { run.fetching = true; note.textContent = words.fetching(Math.floor(data.done * 100)); }
+  else if (data.type === "read") {
     if (!data.sentences.length) { note.textContent = words.nothing; return finish(); }
     run.sentences = data.sentences.map((sentence, i) => ({ ...show(sentence), rest: rest(run.text, sentence, data.sentences[i + 1]) / run.speed }));
   } else if (data.type === "audio") {
+    run.fetching = false;
     const { index, durations, took } = data, audio = rested(data.audio, run.sentences[index].rest, sampleRate, hop);
     durations[durations.length - 1] += (audio.length - data.audio.length) / hop;
     run.took += took;
@@ -79,7 +84,7 @@ function offer(voices) {
   $("voices").append(...voices.map((name, i) => {
     const choice = document.createElement("label"), input = document.createElement("input");
     Object.assign(input, { type: "radio", name: "voice", value: i, checked: i === 0 });
-    input.onchange = () => { if (rice.firstChild) { if (run) finish(); form.requestSubmit(); } };
+    input.onchange = () => { if (run || rice.firstChild) { if (run) finish(); form.requestSubmit(); } };
     choice.append(input, words.voices[name] ?? name);
     return choice;
   }));
@@ -154,6 +159,7 @@ function draw() {
 function finish() {
   for (const source of run?.sources ?? []) source.stop();
   for (const box of rice.querySelectorAll(".now")) box.classList.remove("now");
+  if (run?.fetching) note.textContent = words.ready; // stopped while the voice was still coming
   worker.postMessage({ type: "stop" });
   run = null;
   label(words.speak);

@@ -277,7 +277,7 @@ Dataset preparation and profiling helpers live in `scripts/`:
 The [demo](https://kevinzhow.github.io/mili-tts/) in `web/` runs the frontend, `mili-yomi-zh` and the voice model as one WebAssembly module in a web worker. The text is not sent anywhere. To build it, install the `wasm32-unknown-unknown` target and `wasm-bindgen` 0.2.130, download the voice model in `Q8_0` and `mili-yomi-zh` in `Q4_1` from Hugging Face and serve `web/dist`:
 
 ```sh
-node web/build.mjs mili-tts-zh-duo-q8_0.gguf mili-yomi-zh-q4_1.gguf
+node web/build.mjs mili-yomi-zh-q4_1.gguf mili-tts-zh-duo-q8_0.gguf
 python -m http.server --directory web/dist
 ```
 
