@@ -93,11 +93,12 @@ fn apply_yi_sandhi(words: &mut [WordUnit]) {
             updates.push((cur.w_idx, cur.t_idx, 1));
             continue;
         }
-        let is_percent_zhi = matches!((prev2, prev1), (Some('分'), Some('之')));
+        let is_fraction_place_value = matches!((prev2, prev1), (Some('分'), Some('之')))
+            && next1.is_some_and(|nx| matches!(nx.ch, '百' | '千' | '万' | '亿' | '兆'));
         let exempt_prev = matches!(
             prev1,
             Some('第' | '初' | '周' | '唯' | '惟' | '统' | '单' | '专' | '万' | '其' | '纯' | '归')
-        ) || (prev1 == Some('之') && !is_percent_zhi)
+        ) || (prev1 == Some('之') && !is_fraction_place_value)
             || matches!(
                 (prev2, prev1),
                 (Some('星'), Some('期'))

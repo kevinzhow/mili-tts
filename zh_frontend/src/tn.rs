@@ -198,7 +198,7 @@ fn push_decimal(
     span: TextSpan,
 ) {
     if let Ok(int_val) = int_str.parse::<u64>() {
-        push_cardinal_int(spans, int_val, false, span);
+        push_cardinal_int(spans, int_val, int_val == 1, span);
     } else {
         spans.push(NormSpan::FixedHanzi {
             text: digits_to_hanzi(int_str, false),
@@ -216,6 +216,19 @@ fn push_decimal(
         push_text(spans, "点", span);
         spans.push(NormSpan::FixedHanzi {
             text: digits_to_hanzi(frac, false),
+            no_sandhi: true,
+            yao_for_one: false,
+            span,
+        });
+    }
+}
+
+fn push_int_str_keep_bare_one(spans: &mut Vec<NormSpan>, s: &str, span: TextSpan) {
+    if let Ok(v) = s.parse::<u64>() {
+        push_cardinal_int(spans, v, v == 1, span);
+    } else {
+        spans.push(NormSpan::FixedHanzi {
+            text: digits_to_hanzi(s, false),
             no_sandhi: true,
             yao_for_one: false,
             span,
@@ -606,7 +619,7 @@ pub fn normalize(raw: &str, opencc: &OpenCcT2S) -> Vec<NormSpan> {
         if is_ascii_digit_at(b, i) {
             if let Some((end, hour, min, sec)) = try_parse_time(&s, i) {
                 let span = span_for_bytes(i, end, &byte_to_char, &char_spans);
-                push_cardinal_int(&mut spans, hour as u64, false, span);
+                push_cardinal_int(&mut spans, hour as u64, hour == 1, span);
                 push_text(&mut spans, "点", span);
                 if min == 0 && sec.is_none() {
                     push_text(&mut spans, "整", span);
@@ -755,29 +768,46 @@ pub fn normalize(raw: &str, opencc: &OpenCcT2S) -> Vec<NormSpan> {
                         continue;
                     }
 
-                    if !has_neg && !has_dot {
-                        if b.get(num_end) == Some(&b':') && is_ascii_digit_at(b, num_end + 1) {
-                            let rhs_end = scan_digits(b, num_end + 1);
-                            if !is_ascii_digit_at(b, rhs_end) && b.get(rhs_end) != Some(&b':') {
-                                let span = span_for_bytes(i, rhs_end, &byte_to_char, &char_spans);
-                                push_number_str(&mut spans, &s[num_start..num_end], false, span);
-                                push_text(&mut spans, "比", span);
-                                push_number_str(&mut spans, &s[num_end + 1..rhs_end], false, span);
-                                i = rhs_end;
-                                continue;
-                            }
+                    if !has_neg
+                        && !has_dot
+                        && b.get(num_end) == Some(&b':')
+                        && is_ascii_digit_at(b, num_end + 1)
+                    {
+                        let rhs_end = scan_digits(b, num_end + 1);
+                        if !is_ascii_digit_at(b, rhs_end) && b.get(rhs_end) != Some(&b':') {
+                            let span = span_for_bytes(i, rhs_end, &byte_to_char, &char_spans);
+                            push_int_str_keep_bare_one(&mut spans, &s[num_start..num_end], span);
+                            push_text(&mut spans, "比", span);
+                            push_int_str_keep_bare_one(
+                                &mut spans,
+                                &s[num_end + 1..rhs_end],
+                                span,
+                            );
+                            i = rhs_end;
+                            continue;
                         }
-                        if b.get(num_end) == Some(&b'/') && is_ascii_digit_at(b, num_end + 1) {
-                            let rhs_end = scan_digits(b, num_end + 1);
-                            if !is_ascii_digit_at(b, rhs_end) && b.get(rhs_end) != Some(&b'/') {
-                                // A/B -> B分之A
-                                let span = span_for_bytes(i, rhs_end, &byte_to_char, &char_spans);
-                                push_number_str(&mut spans, &s[num_end + 1..rhs_end], false, span);
-                                push_text(&mut spans, "分之", span);
-                                push_number_str(&mut spans, &s[num_start..num_end], false, span);
-                                i = rhs_end;
-                                continue;
+                    }
+
+                    if !has_dot
+                        && b.get(num_end) == Some(&b'/')
+                        && is_ascii_digit_at(b, num_end + 1)
+                    {
+                        let rhs_end = scan_digits(b, num_end + 1);
+                        if !is_ascii_digit_at(b, rhs_end) && b.get(rhs_end) != Some(&b'/') {
+                            // A/B -> B分之A (with optional leading 负 for -A/B)
+                            let span = span_for_bytes(i, rhs_end, &byte_to_char, &char_spans);
+                            if has_neg {
+                                push_text(&mut spans, "负", span);
                             }
+                            push_int_str_keep_bare_one(
+                                &mut spans,
+                                &s[num_end + 1..rhs_end],
+                                span,
+                            );
+                            push_text(&mut spans, "分之", span);
+                            push_number_str(&mut spans, &s[num_start..num_end], false, span);
+                            i = rhs_end;
+                            continue;
                         }
                     }
 
