@@ -1,0 +1,103 @@
+name: zh_frontend CI
+
+on:
+  pull_request:
+    paths:
+      - "zh_frontend/**"
+      - "scripts/verify_zh_frontend_z3.py"
+      - "scripts/audit_polyphone_diff.py"
+      - ".github/workflows/zh-frontend-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "zh_frontend/**"
+      - "scripts/verify_zh_frontend_z3.py"
+      - "scripts/audit_polyphone_diff.py"
+      - ".github/workflows/zh-frontend-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zh-frontend-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  Z3_SOLVER_VERSION: "5.5.0.0"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zh_frontend
+
+      - name: Run Rust unit & integration tests (incl. TN×tone matrix and multi-occurrence guard)
+        working-directory: zh_frontend
+        run: cargo test --all-targets
+
+      - name: Build release zh-frontend binary
+        working-directory: zh_frontend
+        run: cargo build --release --bin zh-frontend
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned z3-solver
+        run: python3 -m pip install --no-cache-dir "z3-solver==${Z3_SOLVER_VERSION}"
+
+      - name: Run Z3 formal verification + live binary cross-check + mutation self-test
+        run: |
+          python3 scripts/verify_zh_frontend_z3.py \
+            --binary zh_frontend/target/release/zh-frontend \
+            --self-test
+
+      - name: Run polyphone_words.txt diff linter
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE_SHA="${{ github.event.before }}"
+            if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE_SHA:zh_frontend/src/polyphone_words.txt" 2>/dev/null; then
+              BASE_SHA="HEAD~1"
+            fi
+          fi
+          if git cat-file -e "$BASE_SHA:zh_frontend/src/polyphone_words.txt" 2>/dev/null; then
+            python3 scripts/audit_polyphone_diff.py lint --base "$BASE_SHA" --head HEAD
+          else
+            echo "Skipping diff lint: base commit has no zh_frontend/src/polyphone_words.txt"
+          fi
+
+      - name: Run dict-diff known_default shadow guard on PRs
+        if: github.event_name == 'pull_request'
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          if git cat-file -e "$BASE_SHA:zh_frontend/Cargo.toml" 2>/dev/null; then
+            git worktree add --detach "$RUNNER_TEMP/base-wt" "$BASE_SHA"
+            (
+              cd "$RUNNER_TEMP/base-wt/zh_frontend"
+              CARGO_TARGET_DIR="$RUNNER_TEMP/base-target" cargo build --release --bin zh-frontend
+            )
+            python3 scripts/audit_polyphone_diff.py dict-diff \
+              --base-bin "$RUNNER_TEMP/base-target/release/zh-frontend" \
+              --head-bin zh_frontend/target/release/zh-frontend \
+              --head HEAD \
+              --fail-on-shadow
+            git worktree remove --force "$RUNNER_TEMP/base-wt"
+          else
+            echo "Skipping dict-diff: base commit has no zh_frontend/Cargo.toml"
+          fi

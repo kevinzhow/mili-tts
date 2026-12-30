@@ -110,10 +110,13 @@ fn resolve_hanzi_words(words: &mut [WordUnit], jieba: &Jieba, lexicon: &Lexicon)
             if total_chars > 8 || total_chars < 2 {
                 continue;
             }
-            if words[wi..wi + k]
-                .iter()
-                .any(|w| w.is_pre_phonemized || w.tokens.is_empty())
-            {
+            if words[wi..wi + k].iter().any(|w| {
+                w.is_pre_phonemized
+                    || w.tokens.is_empty()
+                    || w.tokens
+                        .iter()
+                        .all(|t| t.source == ResolutionSource::FixedSpan)
+            }) {
                 continue;
             }
             let combined: String = words[wi..wi + k]

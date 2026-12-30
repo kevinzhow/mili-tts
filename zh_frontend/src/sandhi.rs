@@ -500,6 +500,7 @@ fn apply_aa_reduplication(words: &mut [WordUnit]) {
                 | '条' | '岁' | '代' | '户' | '层' | '步' | '重' | '次' | '回' | '趟' | '场'
         );
         if c0 == c1
+            && w.tokens[0].syl.base_pinyin == w.tokens[1].syl.base_pinyin
             && !is_numeral_char(c0)
             && !is_distributive_aa
             && matches!(w.pos.as_str(), "v" | "n")

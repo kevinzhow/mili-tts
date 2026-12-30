@@ -197,8 +197,13 @@ fn push_decimal(
     trim_trailing_zeros: bool,
     span: TextSpan,
 ) {
+    let frac = if trim_trailing_zeros {
+        frac_str.trim_end_matches('0')
+    } else {
+        frac_str
+    };
     if let Ok(int_val) = int_str.parse::<u64>() {
-        push_cardinal_int(spans, int_val, int_val == 1, span);
+        push_cardinal_int(spans, int_val, int_val == 1 && !frac.is_empty(), span);
     } else {
         spans.push(NormSpan::FixedHanzi {
             text: digits_to_hanzi(int_str, false),
@@ -207,11 +212,6 @@ fn push_decimal(
             span,
         });
     }
-    let frac = if trim_trailing_zeros {
-        frac_str.trim_end_matches('0')
-    } else {
-        frac_str
-    };
     if !frac.is_empty() {
         push_text(spans, "点", span);
         spans.push(NormSpan::FixedHanzi {
@@ -233,6 +233,19 @@ fn push_int_str_keep_bare_one(spans: &mut Vec<NormSpan>, s: &str, span: TextSpan
             yao_for_one: false,
             span,
         });
+    }
+}
+
+fn push_number_str_keep_bare_one(
+    spans: &mut Vec<NormSpan>,
+    s: &str,
+    trim_trailing_zeros: bool,
+    span: TextSpan,
+) {
+    if let Some((int_s, frac_s)) = s.split_once('.') {
+        push_decimal(spans, int_s, frac_s, trim_trailing_zeros, span);
+    } else {
+        push_int_str_keep_bare_one(spans, s, span);
     }
 }
 
@@ -763,7 +776,12 @@ pub fn normalize(raw: &str, opencc: &OpenCcT2S) -> Vec<NormSpan> {
                             push_text(&mut spans, "负", span);
                         }
                         push_text(&mut spans, "百分之", span);
-                        push_number_str(&mut spans, &s[num_start..num_end], false, span);
+                        push_number_str_keep_bare_one(
+                            &mut spans,
+                            &s[num_start..num_end],
+                            false,
+                            span,
+                        );
                         i = end;
                         continue;
                     }
@@ -805,7 +823,12 @@ pub fn normalize(raw: &str, opencc: &OpenCcT2S) -> Vec<NormSpan> {
                                 span,
                             );
                             push_text(&mut spans, "分之", span);
-                            push_number_str(&mut spans, &s[num_start..num_end], false, span);
+                            push_number_str_keep_bare_one(
+                                &mut spans,
+                                &s[num_start..num_end],
+                                false,
+                                span,
+                            );
                             i = rhs_end;
                             continue;
                         }
