@@ -10,6 +10,7 @@ from mili_tts.mili_tts_zh.export_gguf import convert_checkpoint, read_gguf
 from mili_tts.mili_tts_zh.infer import (
     eval_ola_gain_curve_lin,
     eval_phase_noise_curve,
+    synthesize,
     utterance,
 )
 from mili_tts.mili_tts_zh.model import MiliTTS
@@ -122,3 +123,32 @@ def test_shaped_profiles_roundtrip_and_match_reference_bins(tmp_path):
 def test_malformed_profiles_rejected(kwargs, match):
     with pytest.raises(ValueError, match=match):
         Config(voices=("spk_a",), **kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"phase_noise_profile_hz": (0.0, 1000.0), "phase_noise_profile_val": (0.0, 0.5)},
+        {"ola_gain_profile_hz": (700.0, 1100.0), "ola_gain_profile_db": (0.0, 2.0)},
+    ],
+)
+def test_multi_voice_rejects_global_profiles(kwargs):
+    with pytest.raises(ValueError, match="single-voice"):
+        Config(voices=("spk_a", "spk_b"), **kwargs)
+
+
+def test_synthesize_rejects_phase_noise_override_when_profile_active():
+    cfg = Config(
+        voices=("spk_a",),
+        phase_noise=(0.6,),
+        phase_noise_profile_hz=(0.0, 1000.0, 6000.0),
+        phase_noise_profile_val=(0.0, 1.0, 0.5),
+    )
+    model = MiliTTS(cfg).eval()
+    syms = ["<bos>", "n", "i", "<eos>"]
+    ids = torch.tensor([[SYMBOL_TO_ID[s] for s in syms]])
+    stress = torch.tensor([[0, 0, 2, 0]])
+    voices = torch.tensor([0])
+    lengths = torch.tensor([len(syms)])
+    with pytest.raises(ValueError, match="phase_noise_profile_hz"):
+        synthesize(model, ids, stress, voices, lengths, phase_noise=(0.2,))

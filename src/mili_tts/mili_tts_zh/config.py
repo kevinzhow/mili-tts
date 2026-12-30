@@ -154,6 +154,10 @@ class Config:
             require_non_negative=False,
             max_abs_val=60.0,
         )
+        if len(self.voices) > 1 and (self.phase_noise_profile_hz or self.ola_gain_profile_hz):
+            raise ValueError(
+                "global phase_noise_profile_* and ola_gain_profile_* are only supported for single-voice configs"
+            )
 
     def to_dict(self):
         value = asdict(self)

@@ -226,6 +226,10 @@ def synthesize(
     if not math.isfinite(speed) or not 0.25 <= speed <= 4 or not math.isfinite(pitch_shift) or not 0 <= pitch_range <= 3:
         raise ValueError("speed must be between 0.25 and 4, pitch_shift finite and pitch_range between 0 and 3")
     c = model.config
+    if phase_noise is not None and c.phase_noise_profile_hz:
+        raise ValueError(
+            "cannot pass explicit phase_noise override when config.phase_noise_profile_hz is active"
+        )
     out = {}
     out["hidden"], mask = encode(model, ids, stress, voices, lengths)
     if fixed_durations is None:

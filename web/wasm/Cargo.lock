@@ -29,19 +29,14 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "chibi-core"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=114bf3142e45d5c21ad97385ec8c7d8a7a0c151d#114bf3142e45d5c21ad97385ec8c7d8a7a0c151d"
-
-[[package]]
-name = "chibi-core"
-version = "0.1.0"
-source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=78fa979a7131f272aa1d4d919a1b5a7fbbf8daff#78fa979a7131f272aa1d4d919a1b5a7fbbf8daff"
+source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=025bf301ebbef8c6393328d8d6e7eb2060763461#025bf301ebbef8c6393328d8d6e7eb2060763461"
 
 [[package]]
 name = "chibi-tts"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=78fa979a7131f272aa1d4d919a1b5a7fbbf8daff#78fa979a7131f272aa1d4d919a1b5a7fbbf8daff"
+source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=025bf301ebbef8c6393328d8d6e7eb2060763461#025bf301ebbef8c6393328d8d6e7eb2060763461"
 dependencies = [
- "chibi-core 0.1.0 (git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=78fa979a7131f272aa1d4d919a1b5a7fbbf8daff)",
+ "chibi-core",
  "wasm-bindgen",
 ]
 
@@ -80,7 +75,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "mili-web"
 version = "0.1.0"
 dependencies = [
- "chibi-core 0.1.0 (git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=78fa979a7131f272aa1d4d919a1b5a7fbbf8daff)",
+ "chibi-core",
  "chibi-tts",
  "serde_json",
  "wasm-bindgen",
@@ -249,7 +244,7 @@ dependencies = [
 name = "zh_frontend"
 version = "0.1.0"
 dependencies = [
- "chibi-core 0.1.0 (git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=114bf3142e45d5c21ad97385ec8c7d8a7a0c151d)",
+ "chibi-core",
  "jieba-rs",
  "miniz_oxide",
  "serde",
