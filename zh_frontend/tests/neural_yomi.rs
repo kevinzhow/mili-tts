@@ -327,6 +327,21 @@ fn g2p_tracks_resolution_provenance_for_lexicon_context_and_fallback() {
         .iter()
         .any(|(c, _, s)| *c == '二' && *s == ResolutionSource::FixedSpan));
 
+    // Verified default-reading dictionary words (`处理`, `能量`) -> KnownDefaultPhrase (distinct from OOV)
+    let spans_kd = normalize("处理能量", &opencc);
+    let items_kd = g2p_spans(&spans_kd, &jieba, &lexicon);
+    let kd_sources: Vec<(char, ResolutionSource)> = items_kd
+        .iter()
+        .filter_map(|it| match it {
+            ClauseItem::Word(w) => Some(w.tokens.iter().map(|t| (t.ch, t.source))),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(kd_sources[0], ('处', ResolutionSource::KnownDefaultPhrase));
+    assert_eq!(kd_sources[2], ('能', ResolutionSource::KnownDefaultPhrase));
+    assert_eq!(kd_sources[3], ('量', ResolutionSource::KnownDefaultPhrase));
+
     // Structural `V+得+C` and `A一A` -> ContextRule
     let spans2 = normalize("他跑得飞快", &opencc);
     let items2 = g2p_spans(&spans2, &jieba, &lexicon);

@@ -252,7 +252,136 @@ CURATED_OVERRIDES: dict[str, str] = {
     "快乐": "kuài lè",
     "都城": "dū chéng",
     "都是": "dōu shì",
+    "塞内加尔": "sài nèi jiā ěr",
+    "塞纳河": "sài nà hé",
+    "阿塞拜疆": "ā sài bài jiāng",
+    "释迦牟尼": "shì jiā móu ní",
+    "大乘": "dà shèng",
+    "小乘": "xiǎo shèng",
+    "大乘佛教": "dà shèng fó jiào",
+    "小乘佛教": "xiǎo shèng fó jiào",
+    "恐怖分子": "kǒng bù fèn zǐ",
+    "反动分子": "fǎn dòng fèn zǐ",
+    "反战分子": "fǎn zhàn fèn zǐ",
+    "好战分子": "hào zhàn fèn zǐ",
+    "投机分子": "tóu jī fèn zǐ",
+    "捣乱分子": "dǎo luàn fèn zǐ",
+    "自然地理": "zì rán dì lǐ",
+    "中国地理": "zhōng guó dì lǐ",
+    "卵泡": "luǎn pào",
+    "罪行累累": "zuì xíng lěi lěi",
+    "响铛铛": "xiǎng dāng dāng",
+    "解铃还须系铃人": "jiě líng hái xū jì líng rén",
+    "解铃还是系铃人": "jiě líng hái shì jì líng rén",
+    "解铃系铃": "jiě líng jì líng",
+    "系铃人": "jì líng rén",
+    "闷罐车": "mēn guàn chē",
+    "闷葫芦": "mèn hú lu",
+    "打闷葫芦": "dǎ mèn hú lu",
+    "轻徭薄赋": "qīng yáo bó fù",
+    "混水摸鱼": "hún shuǐ mō yú",
+    "打恭作揖": "dǎ gōng zuō yī",
+    "打拱作揖": "dǎ gǒng zuō yī",
+    "作揖": "zuō yī",
+    "含糊不清": "hán hu bù qīng",
+    "含糊其词": "hán hu qí cí",
+    "含糊其辞": "hán hu qí cí",
+    "含糊不明": "hán hu bù míng",
+    "博闻强记": "bó wén qiǎng jì",
+    "多闻强记": "duō wén qiǎng jì",
+    "强记博闻": "qiǎng jì bó wén",
+    "下处": "xià chù",
+    "私处": "sī chù",
+    "他处": "tā chù",
+    "满处": "mǎn chù",
+    "无下箸处": "wú xià zhù chù",
+    "政教处": "zhèng jiào chù",
+    "无声处": "wú shēng chù",
+    "济源": "jǐ yuán",
+    "葛洲坝": "gě zhōu bà",
+    "蠡园": "lǐ yuán",
+    "蠡湖": "lǐ hú",
+    "宝相花": "bǎo xiàng huā",
+    "伯远帖": "bó yuǎn tiè",
+    "简帖": "jiǎn tiě",
+    "鱼封雁帖": "yú fēng yàn tiě",
+    "唐临晋帖": "táng lín jìn tiè",
+    "唐古忒": "táng gǔ tè",
+    "柏克莱": "bó kè lái",
+    "投机倒把": "tóu jī dǎo bǎ",
+    "倒垂": "dào chuí",
+    "倒错": "dào cuò",
+    "倒座": "dào zuò",
+    "倒板": "dào bǎn",
+    "竹筒倒豆子": "zhú tǒng dào dòu zi",
+    "倒执手版": "dào zhí shǒu bǎn",
+    "倒冠落佩": "dào guān luò pèi",
+    "打晃": "dǎ huàng",
+    "地塞米松": "dì sài mǐ sōng",
+    "神阙": "shén què",
+    "巨阙": "jù què",
+    "心脏": "xīn zàng",
+    "通宵": "tōng xiāo",
+    "冷轧": "lěng zhá",
+    "热轧": "rè zhá",
+    "数万": "shù wàn",
+    "数百": "shù bǎi",
+    "数百万": "shù bǎi wàn",
+    "数十亿": "shù shí yì",
+    "马尾": "mǎ wěi",
+    "马尾巴": "mǎ wěi ba",
+    "马尾蜂": "mǎ wěi fēng",
+    "大尾巴狼": "dà wěi ba láng",
+    "芥兰": "jiè lán",
+    "芥蓝菜": "jiè lán cài",
+    "不可收拾": "bù kě shōu shí",
+    "一发不可收拾": "yī fā bù kě shōu shí",
+    "怎地": "zěn de",
+    "查干": "chá gān",
+    "粗率地": "cū shuài de",
+    "尥蹶子": "liào juě zi",
+    "得墨忒耳": "dé mò tè ěr",
+    "哈迪": "hā dí",
+    "菲舍尔": "fēi shè ěr",
 }
+
+# Non-neutral Mainland proper-noun / polyphone overrides whose `phrase_large_pinyin.txt`
+# superstrings (e.g. `济源市`, `新晃侗族自治县`, `阿塞拜疆人`) carry auto-generated wrong defaults
+# and must not shadow these entries.
+NON_SHADOWABLE_OVERRIDES: frozenset[str] = frozenset({
+    "塞内加尔", "塞纳河", "阿塞拜疆", "释迦牟尼", "大乘", "小乘",
+    "济源", "葛洲坝", "蠡园", "蠡湖", "政教处", "无声处",
+    "宝相花", "唐古忒", "柏克莱", "马尾", "芥兰", "查干",
+    "得墨忒耳", "哈迪", "菲舍尔", "倒垂", "倒错",
+})
+
+SUPPRESSED_UPSTREAM_PHRASES: frozenset[str] = frozenset({
+    "将将", "的的", "了了", "引着", "蒙着", "熏着", "别别",
+    "大说", "燕说", "行说",
+    "衣锦", "衣甲", "衣被", "衣覆", "衣褐",
+    "也曾", "何曾", "几曾", "可曾", "多曾", "惯曾", "无曾",
+    "曾云", "曾伤", "曾加", "曾思", "曾折",
+    "华胜", "华英", "天华",
+    "的真", "的证", "的款", "的卡",
+    "准的", "寻的", "射的", "破的", "阿的",
+    "花着", "着花", "着风", "着紧",
+    "康了", "了不",
+    "只且", "只个", "只么", "只今", "只从", "只使", "只合",
+    "只如", "只情", "只才", "只日", "只此", "只没", "只立", "只自",
+    "长别", "已降", "更且", "朝会", "朝参",
+    "分划", "点划", "布划", "支划", "解法",
+    "多应", "合应", "天应", "中套",
+    "密查", "暗查", "交查", "体查", "吊查", "开查", "挨查",
+    "查审", "查关", "查催", "查发", "查夺", "查学",
+    "兵将", "出降", "卷柏",
+    "南都", "倒把", "倒替", "科折",
+    "拍摄地", "举办地", "栖息地", "聚集地", "集结地", "注册地", "住宅地",
+    "安葬地", "埋葬地", "发射地", "发案地", "废弃地", "供应地", "纪念地",
+    "甘蔗地", "冲积地", "边缘地", "不毛地", "薄砂地", "化石地", "安息地",
+    "生息地", "休息地", "群居地", "外源地", "垦拓荒地", "登上陆地", "惊天地",
+    "德配天地", "斯文委地", "磨石子地", "金城池地", "金城汤地", "至死地",
+    "全地", "河地", "将相应地", "背地地",
+})
 
 
 def decode_marked_pinyin(token: str) -> tuple[str, int]:
@@ -368,7 +497,160 @@ def normalize_yi_bu(ch: str, base: str, tone: int) -> tuple[str, int]:
     return base, tone
 
 
-def compile_lexicon(upstream_dir: Path, out_path: Path) -> None:
+def _load_non_guess_polyphone_patterns(poly_words_txt: Path) -> dict[str, list[tuple[int, str, list, list]]]:
+    """Parse non-guess patterns from `polyphone_words.txt` so `known_default` never shadows them."""
+    digits = "一二两三四五六七八九十百千万几半"
+    determiners = "多数每这那哪某各另整"
+    max_gap = 6
+
+    def parse_items(pat: str) -> list[tuple[tuple, bool]]:
+        def make_class(spec: str) -> tuple:
+            neg = spec.startswith("!")
+            body = spec[1:] if neg else spec
+            chars: set[str] = set()
+            edge = False
+            for c in body:
+                if c == "N":
+                    chars.update(digits)
+                    chars.update(determiners)
+                elif c == "D":
+                    chars.update(digits)
+                elif c in ("^", "$"):
+                    edge = True
+                else:
+                    chars.add(c)
+            return ("class", frozenset(chars), neg, edge, 1, 1)
+
+        out: list[tuple[tuple, bool]] = []
+        i, n = 0, len(pat)
+        while i < n:
+            c = pat[i]
+            i += 1
+            if c == "[":
+                end = pat.index("]", i)
+                item = make_class(pat[i:end])
+                i = end + 1
+            elif c in ("N", "D", "^", "$"):
+                item = make_class(c)
+            elif c == "~":
+                item = ("gap", None, False, False, 1, max_gap)
+            elif c in ("'", "?", "*"):
+                prev, mark = out[-1]
+                if c == "'":
+                    out[-1] = (prev, True)
+                elif c == "?" and prev[0] != "gap":
+                    out[-1] = (prev[:4] + (0, prev[5]), mark)
+                elif c == "*":
+                    out[-1] = (prev[:4] + (0, max_gap), mark)
+                continue
+            else:
+                item = ("char", c, False, False, 1, 1)
+            out.append((item, False))
+        return out
+
+    def weight(items: list[tuple]) -> int:
+        total = 0
+        for kind, val, neg, _edge, min_n, _max_n in items:
+            if min_n == 0:
+                total += 1
+            elif kind == "char":
+                total += 4
+            elif kind == "class" and not neg and val:
+                total += 3
+            elif kind == "class":
+                total += 1
+        return total
+
+    by_char: dict[str, list[tuple[int, str, list, list]]] = {}
+    if not poly_words_txt.exists():
+        return by_char
+    for raw_line in poly_words_txt.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(" ")
+        target = fields[0][0]
+        reading_raw = fields[1]
+        if reading_raw.endswith("?"):
+            continue
+        reading = reading_raw.lower().replace("ü", "u:")
+        if reading.startswith(("lv", "nv", "lve", "nve")):
+            reading = reading[0] + "u:" + reading[2:]
+        for tok in fields[2:]:
+            if not tok:
+                continue
+            marked = "'" in tok
+            items = parse_items(tok)
+            for idx, (it, is_marked) in enumerate(items):
+                if it[0] != "char" or it[1] != target:
+                    continue
+                if marked and not is_marked:
+                    continue
+                left = [x[0] for x in reversed(items[:idx])]
+                right = [x[0] for x in items[idx + 1 :]]
+                by_char.setdefault(target, []).append((weight(left) + weight(right), reading, left, right))
+    for lst in by_char.values():
+        lst.sort(key=lambda x: x[0], reverse=True)
+    return by_char
+
+
+def _pw_walk(items: list[tuple], idx: int, text_fn, at: int) -> bool:
+    if idx >= len(items):
+        return True
+    kind, val, neg, edge, min_n, max_n = items[idx]
+    if kind == "gap":
+        for skip in range(max_n + 1):
+            if _pw_walk(items, idx + 1, text_fn, at + skip):
+                return True
+            if text_fn(at + skip) is None:
+                return False
+        return False
+    if kind == "char":
+        if text_fn(at) == val and _pw_walk(items, idx + 1, text_fn, at + 1):
+            return True
+        if min_n == 0:
+            return _pw_walk(items, idx + 1, text_fn, at)
+        return False
+    count = 0
+    while count < max_n:
+        ch = text_fn(at + count)
+        if ch is not None and ((ch in val) != neg):
+            count += 1
+        else:
+            break
+    while True:
+        if count >= max(min_n, 1) and _pw_walk(items, idx + 1, text_fn, at + count):
+            return True
+        if count == 0:
+            break
+        count -= 1
+    if min_n == 0 or ((edge or neg) and text_fn(at) is None):
+        return _pw_walk(items, idx + 1, text_fn, at)
+    return False
+
+
+def _shadows_polyphone_words(
+    phrase: str,
+    char_default_str: dict[str, str],
+    pw_by_char: dict[str, list[tuple[int, str, list, list]]],
+) -> bool:
+    n = len(phrase)
+    for at, ch in enumerate(phrase):
+        pats = pw_by_char.get(ch)
+        if not pats:
+            continue
+        cd = char_default_str.get(ch)
+        to_right = lambda d, a=at: phrase[a + 1 + d] if a + 1 + d < n else None
+        to_left = lambda d, a=at: phrase[a - 1 - d] if a - 1 - d >= 0 else None
+        for _w, reading, left, right in pats:
+            if _pw_walk(right, 0, to_right, 0) and _pw_walk(left, 0, to_left, 0):
+                if reading != cd:
+                    return True
+                break
+    return False
+
+
+def compile_lexicon(upstream_dir: Path, out_path: Path, kd_mode: str = "core_jieba") -> None:
     # Intern unique syllables -> u16 id
     syl_to_id: dict[tuple[int, int, int, str], int] = {}
     syl_list: list[tuple[int, int, int, str]] = []
@@ -453,13 +735,23 @@ def compile_lexicon(upstream_dir: Path, out_path: Path) -> None:
                 added += 1
         return added
 
+    core_phrase_keys: set[str] = set()
     for fname, weight in [
         ("phrase_large_pinyin.txt", 1),
         ("phrase_di.txt", 0),
         ("phrase_pinyin.txt", 2),
         ("phrase_overwrite.txt", 2),
     ]:
+        before_keys = set(phrases.keys()) if fname in ("phrase_pinyin.txt", "phrase_overwrite.txt") else None
         n = ingest_phrase_file(upstream_dir / fname, weight)
+        if before_keys is not None:
+            with open(upstream_dir / fname, encoding="utf-8") as f:
+                for line in f:
+                    s = line.split("#", 1)[0].strip()
+                    if s and ":" in s:
+                        p = s.split(":", 1)[0].strip()
+                        if p in phrases:
+                            core_phrase_keys.add(p)
         print(f"  loaded {fname}: {n:,} phrases")
 
     # Re-rank single-char defaults when MIT phrase lexicons show a clear >=2x majority
@@ -485,6 +777,40 @@ def compile_lexicon(upstream_dir: Path, out_path: Path) -> None:
             reranked += 1
     print(f"  empirical majority re-ranked polyphone defaults: {reranked}")
 
+    deng5_sid = intern("deng", 5)
+    ding4_sid = intern("ding", 4)
+    fixed_deng = 0
+    for phrase, sids in phrases.items():
+        if "定" in phrase:
+            changed = False
+            new_sids = list(sids)
+            for idx_c, (ch, sid) in enumerate(zip(phrase, sids)):
+                if ch == "定" and sid == deng5_sid:
+                    new_sids[idx_c] = ding4_sid
+                    changed = True
+            if changed:
+                phrases[phrase] = new_sids
+                fixed_deng += 1
+    print(f"  fixed upstream 定=deng typos: {fixed_deng}")
+
+    char_default[ord("蹶")] = intern("jue", 2)
+
+    shen2_sid = intern("shen", 2)
+    me5_sid = intern("me", 5)
+    suppressed_cnt = 0
+    for phrase in list(phrases.keys()):
+        if phrase in SUPPRESSED_UPSTREAM_PHRASES:
+            del phrases[phrase]
+            suppressed_cnt += 1
+            continue
+        pos = phrase.find("什么")
+        if pos >= 0:
+            sids = phrases[phrase]
+            if sids[pos] != shen2_sid or sids[pos + 1] != me5_sid:
+                del phrases[phrase]
+                suppressed_cnt += 1
+    print(f"  suppressed archaic/corrupt upstream phrases: {suppressed_cnt}")
+
     for phrase, py_str in CURATED_OVERRIDES.items():
         tokens = py_str.strip().split()
         assert len(tokens) == len(phrase), f"Mismatch in curated override {phrase}: {py_str}"
@@ -494,6 +820,7 @@ def compile_lexicon(upstream_dir: Path, out_path: Path) -> None:
             base, tone = normalize_yi_bu(ch, base, tone)
             sids.append(intern(base, tone))
         phrases[phrase] = sids
+        core_phrase_keys.add(phrase)
     print(f"  merged unique phrases: {len(phrases):,}")
 
     # 3. Closure-preserving delta-filter:
@@ -513,16 +840,20 @@ def compile_lexicon(upstream_dir: Path, out_path: Path) -> None:
             continue
         plen = len(phrase)
         found_sub = False
+        shadows_curated = False
         for i in range(plen):
             for l in range(2, min(plen - i, 6) + 1):
                 if l == plen:
                     continue
-                if phrase[i : i + l] in delta_keys:
+                sub = phrase[i : i + l]
+                if sub in delta_keys:
                     found_sub = True
-                    break
-            if found_sub:
+                    if sub in NON_SHADOWABLE_OVERRIDES and phrase not in core_phrase_keys:
+                        shadows_curated = True
+                        break
+            if shadows_curated:
                 break
-        if found_sub:
+        if found_sub and not shadows_curated:
             shadow_keys.add(phrase)
 
     kept_keys = delta_keys | shadow_keys
@@ -538,6 +869,56 @@ def compile_lexicon(upstream_dir: Path, out_path: Path) -> None:
     print(
         f"  delta-filtered phrases: {len(delta_keys):,} delta + {len(shadow_keys):,} shadow "
         f"= {len(delta_phrases):,} total (max_chars={max_phrase_chars})"
+    )
+
+    jieba_words: set[str] = set()
+    jieba_path = upstream_dir / "jieba_dict.txt"
+    if jieba_path.exists():
+        with open(jieba_path, encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if parts:
+                    jieba_words.add(parts[0])
+    active_poly_chars: set[str] = set()
+    repo_root = Path(__file__).resolve().parent.parent
+    poly_cands_zlib = repo_root / "data" / "poly_candidates.txt.zlib"
+    if poly_cands_zlib.exists():
+        for line in zlib.decompress(poly_cands_zlib.read_bytes()).decode("utf-8").splitlines():
+            if "\t" in line:
+                active_poly_chars.add(line.split("\t", 1)[0])
+    poly_words_txt = repo_root / "src" / "polyphone_words.txt"
+    if poly_words_txt.exists():
+        for line in poly_words_txt.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                active_poly_chars.add(s[0])
+    if not active_poly_chars:
+        active_poly_chars = {chr(cp) for cp, cands in char_candidates.items() if len(cands) >= 2}
+
+    pw_by_char = _load_non_guess_polyphone_patterns(poly_words_txt)
+    char_default_str = {chr(cp): syl_list[sid][3] for cp, sid in char_default.items()}
+
+    kd_keys: list[bytes] = []
+    kd_excluded_pw = 0
+    if kd_mode != "none":
+        for phrase in phrases:
+            if phrase in kept_keys or len(phrase) < 2:
+                continue
+            if kd_mode == "core" and phrase not in core_phrase_keys:
+                continue
+            if kd_mode == "core_jieba" and phrase not in core_phrase_keys and phrase not in jieba_words:
+                continue
+            if _shadows_polyphone_words(phrase, char_default_str, pw_by_char):
+                kd_excluded_pw += 1
+                continue
+            if any(ch in active_poly_chars for ch in phrase):
+                kb = phrase.encode("utf-8")
+                if len(kb) <= 255:
+                    kd_keys.append(kb)
+        kd_keys.sort()
+    print(
+        f"  known-default polyphone phrases (mode={kd_mode}): {len(kd_keys):,} "
+        f"(excluded {kd_excluded_pw} conflicting with polyphone_words.txt)"
     )
 
     # Split char_default into dense BMP URO (0x4E00..=0x9FFF) and sorted rare table
@@ -578,10 +959,12 @@ def compile_lexicon(upstream_dir: Path, out_path: Path) -> None:
     key_offsets.extend(struct.pack("<I", len(key_blob)))
     syl_offsets.extend(struct.pack("<I", len(syl_blob) // 2))
 
-    # Write binary file
+    kd_key_lens = bytes(len(kb) for kb in kd_keys)
+    kd_key_blob = b"".join(kd_keys)
+
     with open(out_path, "wb") as f:
         # Header: magic (8B) + syl_count (u16) + max_phrase_chars (u16) + rare_count (u32) + phrase_count (u32) + cpp_blob_len (u32)
-        f.write(b"ZHLEX001")
+        f.write(b"ZHLEX002")
         f.write(
             struct.pack(
                 "<HHIII",
@@ -602,6 +985,9 @@ def compile_lexicon(upstream_dir: Path, out_path: Path) -> None:
         f.write(struct.pack("<II", len(key_blob), len(syl_blob)))
         f.write(key_blob)
         f.write(syl_blob)
+        f.write(struct.pack("<II", len(kd_keys), len(kd_key_blob)))
+        f.write(kd_key_lens)
+        f.write(kd_key_blob)
 
     print(f"  wrote {out_path} ({out_path.stat().st_size:,} bytes)")
 
@@ -797,6 +1183,12 @@ def main() -> None:
         action="store_true",
         help="Compile only poly_candidates.txt.zlib (requires --cpp-polyphones)",
     )
+    parser.add_argument(
+        "--kd-mode",
+        choices=("none", "core", "core_jieba", "all"),
+        default="core",
+        help="Known-default phrase set inclusion mode (default: core)",
+    )
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -814,7 +1206,7 @@ def main() -> None:
     jieba_src_path = args.upstream / "jieba_dict.txt"
 
     print("Compiling lexicon.bin...")
-    compile_lexicon(args.upstream, lexicon_path)
+    compile_lexicon(args.upstream, lexicon_path, kd_mode=args.kd_mode)
     print("Compiling opencc_t2s.bin...")
     compile_opencc(args.upstream, opencc_path)
 

@@ -56,6 +56,9 @@ pub struct Lexicon {
     syl_offsets_off: usize,
     key_blob_off: usize,
     syl_blob_off: usize,
+    kd_count: usize,
+    kd_offsets: Box<[u32]>,
+    kd_key_blob_off: usize,
 }
 
 impl Lexicon {
@@ -64,7 +67,11 @@ impl Lexicon {
             .expect("valid embedded lexicon.bin.zlib")
             .into_boxed_slice();
         let b: &[u8] = &data;
-        assert!(&b[0..8] == b"ZHLEX001", "invalid lexicon.bin magic");
+        let is_v2 = match &b[0..8] {
+            b"ZHLEX001" => false,
+            b"ZHLEX002" => true,
+            _ => panic!("invalid lexicon.bin magic"),
+        };
         let syl_count = read_u16_le(b, 8) as usize;
         let max_phrase_chars = read_u16_le(b, 10) as usize;
         let rare_count = read_u32_le(b, 12) as usize;
@@ -79,9 +86,27 @@ impl Lexicon {
         let syl_offsets_off = key_offsets_off + (phrase_count + 1) * 4;
         let blobs_header_off = syl_offsets_off + (phrase_count + 1) * 4;
         let key_blob_len = read_u32_le(b, blobs_header_off) as usize;
-        let _syl_blob_len = read_u32_le(b, blobs_header_off + 4) as usize;
+        let syl_blob_len = read_u32_le(b, blobs_header_off + 4) as usize;
         let key_blob_off = blobs_header_off + 8;
         let syl_blob_off = key_blob_off + key_blob_len;
+
+        let (kd_count, kd_offsets, kd_key_blob_off) = if is_v2 {
+            let kd_header_off = syl_blob_off + syl_blob_len;
+            let kd_count = read_u32_le(b, kd_header_off) as usize;
+            let _kd_key_blob_len = read_u32_le(b, kd_header_off + 4) as usize;
+            let kd_lens_off = kd_header_off + 8;
+            let kd_key_blob_off = kd_lens_off + kd_count;
+            let mut offsets = Vec::with_capacity(kd_count + 1);
+            let mut acc = 0u32;
+            offsets.push(0);
+            for &len in &b[kd_lens_off..kd_key_blob_off] {
+                acc += len as u32;
+                offsets.push(acc);
+            }
+            (kd_count, offsets.into_boxed_slice(), kd_key_blob_off)
+        } else {
+            (0, Vec::new().into_boxed_slice(), 0)
+        };
 
         Self {
             data,
@@ -97,11 +122,18 @@ impl Lexicon {
             syl_offsets_off,
             key_blob_off,
             syl_blob_off,
+            kd_count,
+            kd_offsets,
+            kd_key_blob_off,
         }
     }
 
     pub fn phrase_count(&self) -> usize {
         self.phrase_count
+    }
+
+    pub fn known_default_count(&self) -> usize {
+        self.kd_count
     }
 
     pub fn syllable_count(&self) -> usize {
@@ -164,65 +196,71 @@ impl Lexicon {
         self.lookup_char_id(ch).map(|id| self.syllable(id))
     }
 
-    /// O(log N) lookup in the delta-filtered phrase table.
-    pub fn lookup_phrase(&self, phrase: &str) -> Option<Vec<SyllableEntry<'_>>> {
-        // Suppress archaic / context-blind 2-char upstream entries that corrupt modern Mandarin:
-        // - `将将` (classical `qiang1 qiang1` vs modern `jiang1 jiang1`)
-        // - `的的` / `了了` (rare literary `di2 di2` / `liao3 liao3` vs emphatic repeated particles;
-        //   real lexical compounds like `目的`, `的确`, `的的喀喀湖`, `了解`, `不了了之`, `不甚了了`
-        //   remain intact as separate entries)
-        // - `引着` / `蒙着` / `熏着` (upstream maps them unconditionally to resultative `zhao2`,
-        //   corrupting everyday/vernacular aspectual `V+着` like `引着大家`, `蒙着眼睛`, `熏着腊肉`).
-        if matches!(phrase, "将将" | "的的" | "了了" | "引着" | "蒙着" | "熏着") {
-            return None;
-        }
-        let target = phrase.as_bytes();
+    fn binary_search_keys(
+        &self,
+        count: usize,
+        offsets_off: usize,
+        blob_off: usize,
+        target: &[u8],
+    ) -> Option<usize> {
         let b: &[u8] = &self.data;
         let mut lo = 0usize;
-        let mut hi = self.phrase_count;
+        let mut hi = count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let k_start = read_u32_le(b, self.key_offsets_off + mid * 4) as usize;
-            let k_end = read_u32_le(b, self.key_offsets_off + (mid + 1) * 4) as usize;
-            let mid_key = &b[self.key_blob_off + k_start..self.key_blob_off + k_end];
+            let k_start = read_u32_le(b, offsets_off + mid * 4) as usize;
+            let k_end = read_u32_le(b, offsets_off + (mid + 1) * 4) as usize;
+            let mid_key = &b[blob_off + k_start..blob_off + k_end];
             match mid_key.cmp(target) {
                 Ordering::Less => lo = mid + 1,
                 Ordering::Greater => hi = mid,
-                Ordering::Equal => {
-                    let s_start = read_u32_le(b, self.syl_offsets_off + mid * 4) as usize;
-                    let s_end = read_u32_le(b, self.syl_offsets_off + (mid + 1) * 4) as usize;
-                    let mut out = Vec::with_capacity(s_end - s_start);
-                    for i in s_start..s_end {
-                        let sid = read_u16_le(b, self.syl_blob_off + i * 2);
-                        out.push(self.syllable(sid));
-                    }
-                    // Reject corrupt upstream entries where `什么` is not `shen2 me5`
-                    // (e.g. `说什么`, `做什么`, `可什么` mapped to `shi2 mo3`).
-                    if let Some(byte_pos) = phrase.find("什么") {
-                        let char_pos = phrase[..byte_pos].chars().count();
-                        if out.get(char_pos).map(|s| s.cpp_pinyin) != Some("shen2")
-                            || out.get(char_pos + 1).map(|s| s.cpp_pinyin) != Some("me5")
-                        {
-                            return None;
-                        }
-                    }
-                    return Some(out);
-                }
+                Ordering::Equal => return Some(mid),
             }
         }
         None
     }
 
+    /// O(log N) lookup in the delta-filtered non-default/shadow phrase table.
+    pub fn lookup_phrase(&self, phrase: &str) -> Option<Vec<SyllableEntry<'_>>> {
+        let idx = self.binary_search_keys(
+            self.phrase_count,
+            self.key_offsets_off,
+            self.key_blob_off,
+            phrase.as_bytes(),
+        )?;
+        let b: &[u8] = &self.data;
+        let s_start = read_u32_le(b, self.syl_offsets_off + idx * 4) as usize;
+        let s_end = read_u32_le(b, self.syl_offsets_off + (idx + 1) * 4) as usize;
+        let mut out = Vec::with_capacity(s_end - s_start);
+        for i in s_start..s_end {
+            let sid = read_u16_le(b, self.syl_blob_off + i * 2);
+            out.push(self.syllable(sid));
+        }
+        Some(out)
+    }
+
     pub fn has_phrase(&self, phrase: &str) -> bool {
+        self.binary_search_keys(
+            self.phrase_count,
+            self.key_offsets_off,
+            self.key_blob_off,
+            phrase.as_bytes(),
+        )
+        .is_some()
+    }
+
+    /// O(log N) lookup in the embedded known-default table (non-delta/non-shadow polyphone phrases
+    /// taking single-char default readings).
+    pub fn is_known_default(&self, phrase: &str) -> bool {
         let target = phrase.as_bytes();
         let b: &[u8] = &self.data;
         let mut lo = 0usize;
-        let mut hi = self.phrase_count;
+        let mut hi = self.kd_count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let k_start = read_u32_le(b, self.key_offsets_off + mid * 4) as usize;
-            let k_end = read_u32_le(b, self.key_offsets_off + (mid + 1) * 4) as usize;
-            let mid_key = &b[self.key_blob_off + k_start..self.key_blob_off + k_end];
+            let k_start = self.kd_offsets[mid] as usize;
+            let k_end = self.kd_offsets[mid + 1] as usize;
+            let mid_key = &b[self.kd_key_blob_off + k_start..self.kd_key_blob_off + k_end];
             match mid_key.cmp(target) {
                 Ordering::Less => lo = mid + 1,
                 Ordering::Greater => hi = mid,
@@ -230,6 +268,11 @@ impl Lexicon {
             }
         }
         false
+    }
+
+    /// True iff `phrase` is present in either the explicit phrase table or the known-default set.
+    pub fn is_known_phrase(&self, phrase: &str) -> bool {
+        self.has_phrase(phrase) || self.is_known_default(phrase)
     }
 }
 
@@ -427,6 +470,16 @@ mod tests {
         let thing = lex.lookup_phrase("东西").unwrap();
         assert_eq!(thing[0].cpp_pinyin, "dong1");
         assert_eq!(thing[1].cpp_pinyin, "xi5");
+        assert!(lex.known_default_count() > 20_000);
+        assert!(lex.is_known_default("处理"));
+        assert!(lex.is_known_default("心脏"));
+        assert!(lex.is_known_default("通宵"));
+        assert!(!lex.is_known_default("伤处"));
+        assert!(!lex.is_known_default("空处"));
+        assert!(!lex.is_known_default("倒推"));
+        assert!(!lex.is_known_default("葛莱美"));
+        assert!(lex.lookup_phrase("大说").is_none());
+        assert!(lex.lookup_phrase("几曾").is_none());
     }
 
     #[test]

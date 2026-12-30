@@ -489,7 +489,7 @@ impl ZhFrontend {
     /// The product and the evaluation both go through here.
     #[cfg(feature = "neural-yomi")]
     fn merge_neural(&self, tok: &mut g2p::CharToken, py: &str, conf: f32) {
-        use g2p::ResolutionSource::{ContextRule, FixedSpan, LexiconPhrase};
+        use g2p::ResolutionSource::{ContextRule, FixedSpan, KnownDefaultPhrase, LexiconPhrase};
         /// Below this the model is only guessing and a dictionary phrase wins.
         const SURE: f32 = 0.80;
 
@@ -508,7 +508,7 @@ impl ZhFrontend {
         if tok.settled && !light_tone_only {
             return;
         }
-        let from_phrase = tok.source == LexiconPhrase
+        let from_phrase = matches!(tok.source, LexiconPhrase | KnownDefaultPhrase)
             || (tok.is_erhua && tok.source == ContextRule);
         if from_phrase && !light_tone_only && conf < SURE {
             return;
