@@ -47,7 +47,7 @@ In the browser one voice, `mili-yomi-zh` and the frontend together take 72 MiB o
 `mili-tts` splits synthesis into three modular stages with zero train-inference skew.
 
 1. **Pure-Rust Mandarin frontend (`zh_frontend`).** Runs Unicode NFKC, OpenCC Traditional-to-Simplified conversion, priority-ordered text normalization (dates, times, currency, percentages, units, phone numbers, and English tech acronyms), `jieba-rs` segmentation and POS tagging, delta-compressed phrase-pinyin lookup, ordered tone sandhi (`一`, `不`, AA neutral tone, and word-aware 3-3 sandhi), and curated lexical erhua. Both Python training (`zh-frontend --batch-jsonl`) and Rust runtime inference call the same crate.
-2. **Optional neural polyphone and prosody frontend (`mili-yomi-zh` v2).** A `2.69M`-parameter 6-layer Transformer (`d=192`, `ff=512`, `heads=4`) trained on Apache-2.0 CPP, AISHELL-3 spoken polyphones, and zero-leakage Wikipedia distillation data. It disambiguates multi-reading Hanzi with a `0.80` confidence guard (`conf-guard(0.80)`) and predicts `#1` and `#2` prosodic breaks inside unmodified Rust `chibi-core` (`layout = 1`). Enable it in `zh_frontend` with `--features neural-yomi` (`MiliYomiZh` and `to_zh_l1_with_spans_and_neural`). Training, distillation, and GGUF export code live in `mili_tts.mili_tts_zh.yomi`.
+2. **Optional neural polyphone and prosody frontend (`mili-yomi-zh` v3).** A `2.69M`-parameter 6-layer Transformer (`d=192`, `ff=512`, `heads=4`) trained on Apache-2.0 CPP, AISHELL-3 spoken polyphones, and zero-leakage Wikipedia distillation data. It disambiguates multi-reading Hanzi with a `0.80` confidence guard (`conf-guard(0.80)`) and predicts `#1` and `#2` prosodic breaks inside unmodified Rust `chibi-core` (`layout = 1`). Enable it in `zh_frontend` with `--features neural-yomi` (`MiliYomiZh` and `to_zh_l1_with_spans_and_neural`). Training, distillation, and GGUF export code live in `mili_tts.mili_tts_zh.yomi`.
 3. **Acoustic model and source-filter vocoder (`mili_tts.mili_tts_zh`).** A `4.5M`-parameter network made of a 4-layer Transformer text encoder, a duration predictor (256 samples per frame at 24 kHz), a 2-layer prosody Transformer (pitch, voicing, and energy), a 5-layer acoustic Transformer, and a source-filter harmonic-plus-noise vocoder (`synth_fft = 512`, `noise_fft = 256`, `harmonic_limit = 0.47`). Exported GGUF files use layout-2 wire-format keys so they load unmodified in [simulacra-inc/chibi-runtime](https://github.com/simulacra-inc/chibi-runtime).
 
 ## Bundled voices and Hugging Face repository layout
@@ -62,8 +62,8 @@ kevinzhow/mili-tts/
 │   ├── mili-tts-zh-linxi-q8_0.gguf      # 4.82 MiB, female voice
 │   └── ...                              # the same voices in Q4_1 (2.96 MiB) and F16 (8.81 MiB)
 ├── mili-yomi-zh/
-│   ├── mili-yomi-zh-q8_0.gguf           # 2.86 MiB, v2 neural polyphone + prosody frontend
-│   └── mili-yomi-zh-q4_1.gguf           # 1.88 MiB, v2 neural polyphone + prosody frontend
+│   ├── mili-yomi-zh-q8_0.gguf           # 2.86 MiB, v3 neural polyphone + prosody frontend
+│   └── mili-yomi-zh-q4_1.gguf           # 1.88 MiB, v3 neural polyphone + prosody frontend
 └── base/
     ├── last.pt                          # 165-speaker Apache-2.0 AISHELL-3 training state
     ├── model/                           # config.json + model.safetensors

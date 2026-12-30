@@ -493,7 +493,16 @@ fn apply_aa_reduplication(words: &mut [WordUnit]) {
         }
         let c0 = w.tokens[0].ch;
         let c1 = w.tokens[1].ch;
-        if c0 == c1 && !is_numeral_char(c0) && matches!(w.pos.as_str(), "v" | "n") {
+        let is_distributive_aa = matches!(
+            c0,
+            '行' | '人' | '家' | '年' | '天' | '处' | '事' | '时' | '件' | '个' | '句' | '声'
+                | '条' | '岁' | '代' | '户' | '层' | '步' | '重' | '次' | '回' | '趟' | '场'
+        );
+        if c0 == c1
+            && !is_numeral_char(c0)
+            && !is_distributive_aa
+            && matches!(w.pos.as_str(), "v" | "n")
+        {
             w.tokens[1].syl.tone = 5;
         }
     }
@@ -564,6 +573,7 @@ mod tests {
                     no_sandhi: false,
                     is_erhua: false,
                     source: ResolutionSource::SingleCharFallback,
+                    settled: false,
                     char_pos: i,
                     span: None,
                 }

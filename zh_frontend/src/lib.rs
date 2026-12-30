@@ -6,6 +6,7 @@ pub mod g2p;
 pub mod lexicon;
 #[cfg(feature = "neural-yomi")]
 pub mod neural_yomi;
+pub mod polyphone_words;
 pub mod sandhi;
 pub mod splitter;
 pub mod symbols;
@@ -415,7 +416,8 @@ impl ZhFrontend {
                     if word.tokens.is_empty() {
                         continue;
                     }
-                    if prev_was_word {
+                    // The segmenter may cut `盆花|儿`, but the `儿` always belongs to what it follows.
+                    if prev_was_word && !word.tokens[0].is_erhua {
                         symbols.push(symbol_str(SYM_BREAK_1).to_string());
                         tones.push(0);
                         symbol_spans.push(None);
@@ -481,6 +483,52 @@ impl ZhFrontend {
     /// Rule-only Mandarin frontend returning `zh-l1-1` output with original-text `TextSpan`s.
     pub fn to_zh_l1_with_spans(&self, text: &str) -> FrontendOutput {
         self.frontend(text)
+    }
+
+    /// Let the model's reading `py` replace the rule reading of `tok`, or keep the rule reading.
+    /// The product and the evaluation both go through here.
+    #[cfg(feature = "neural-yomi")]
+    fn merge_neural(&self, tok: &mut g2p::CharToken, py: &str, conf: f32) {
+        use g2p::ResolutionSource::{ContextRule, FixedSpan, LexiconPhrase};
+        /// Below this the model is only guessing and a dictionary phrase wins.
+        const SURE: f32 = 0.80;
+
+        if tok.no_sandhi || tok.source == FixedSpan {
+            return;
+        }
+        // `我得走了`: a subject before and a verb after `得` say more than the model does.
+        if tok.source == ContextRule && tok.ch == '得' && tok.syl.base_pinyin == "dei" {
+            return;
+        }
+        // `答应 ying5` vs `ying4`: the two agree on the syllable, only the light tone differs.
+        let light_tone_only = tok.syl.tone == 5
+            && tok.ch != '儿'
+            && py.len() > 1
+            && py[..py.len() - 1] == tok.syl.base_pinyin;
+        if tok.settled && !light_tone_only {
+            return;
+        }
+        let from_phrase = tok.source == LexiconPhrase
+            || (tok.is_erhua && tok.source == ContextRule);
+        if from_phrase && !light_tone_only && conf < SURE {
+            return;
+        }
+        if py == "r5" || (tok.ch == '儿' && py == "er5") {
+            tok.is_erhua = true;
+            tok.syl = symbols::ParsedSyllable {
+                initial: None,
+                final_id: symbols::SYM_ER,
+                tone: 5,
+                base_pinyin: "er".to_string(),
+            };
+            tok.lexical_tone = 5;
+        } else if let Some(parsed) = symbols::parse_pinyin(py) {
+            if tok.ch == '儿' {
+                tok.is_erhua = false;
+            }
+            tok.lexical_tone = parsed.tone;
+            tok.syl = parsed;
+        }
     }
 
     /// Mandarin frontend enhanced with `MiliYomiZh` neural polyphone disambiguation and prosodic breaks.
@@ -557,12 +605,6 @@ impl ZhFrontend {
 
         let (pred, confs) = yomi.predict_with_conf(&clean_text);
 
-        // Confidence-gated phrase-lexicon provenance guard: defer to a multi-char `LexiconPhrase`
-        // match when the neural candidate softmax confidence falls below this threshold, unless the
-        // lexicon entry only differs by neutral tone 5 on the same base syllable (e.g. `答应 ying5`
-        // vs `ying4`, `认识 shi5` vs `shi2`).
-        const LEXICON_CONFIDENCE_GUARD: f32 = 0.80;
-
         // Apply neural polyphone overrides BEFORE clause sandhi so 一/不/AA/3-3 sandhi operate on
         // the neural-disambiguated readings.
         for (item_idx, item) in items.iter_mut().enumerate() {
@@ -574,9 +616,6 @@ impl ZhFrontend {
             }
             let positions = &item_maps[item_idx].token_positions;
             for (t_idx, tok) in word.tokens.iter_mut().enumerate() {
-                if tok.no_sandhi || tok.source == g2p::ResolutionSource::FixedSpan {
-                    continue;
-                }
                 let Some(&pos) = positions.get(t_idx) else {
                     continue;
                 };
@@ -584,32 +623,7 @@ impl ZhFrontend {
                     continue;
                 };
                 let conf = confs.get(pos).copied().unwrap_or(1.0);
-                if tok.source == g2p::ResolutionSource::LexiconPhrase
-                    && conf < LEXICON_CONFIDENCE_GUARD
-                {
-                    let neutral_tone_only_diff = tok.syl.tone == 5
-                        && py.len() > 1
-                        && py[..py.len() - 1] == tok.syl.base_pinyin;
-                    if !neutral_tone_only_diff {
-                        continue;
-                    }
-                }
-                if py == "r5" {
-                    tok.is_erhua = true;
-                    tok.syl = symbols::ParsedSyllable {
-                        initial: None,
-                        final_id: symbols::SYM_ER,
-                        tone: 5,
-                        base_pinyin: "er".to_string(),
-                    };
-                    tok.lexical_tone = 5;
-                } else if let Some(parsed) = symbols::parse_pinyin(py) {
-                    if tok.ch == '儿' {
-                        tok.is_erhua = false;
-                    }
-                    tok.lexical_tone = parsed.tone;
-                    tok.syl = parsed;
-                }
+                self.merge_neural(tok, py, conf);
             }
         }
 
@@ -731,6 +745,9 @@ impl ZhFrontend {
                     } else {
                         let positions = &item_maps[item_idx].token_positions;
                         for (t_idx, tok) in word.tokens.iter().enumerate() {
+                            if tok.is_erhua {
+                                pending_break = 0;
+                            }
                             flush_break(
                                 &mut pending_break,
                                 prev_was_word,
@@ -812,6 +829,59 @@ impl ZhFrontend {
     /// Predict the pre-sandhi lexical CPP pinyin for character at `char_idx` inside `clean_sent`.
     pub fn predict_char_pinyin_cpp(&self, clean_sent: &str, char_idx: usize) -> String {
         g2p::predict_char_cpp(clean_sent, char_idx, &self.jieba, &self.lexicon)
+    }
+
+    /// Predict per-char pre-sandhi CPP pinyin (`r5` for erhua) using precomputed `MiliYomiZh`
+    /// predictions and confidences (avoids running the neural encoder twice in evaluation harnesses).
+    #[cfg(feature = "neural-yomi")]
+    pub fn predict_sentence_pre_sandhi_from_pred(
+        &self,
+        clean_sent: &str,
+        pred: &NeuralYomiPrediction,
+        confs: &[f32],
+    ) -> Vec<String> {
+        let chars: Vec<char> = clean_sent.chars().collect();
+        let mut out = vec![String::new(); chars.len()];
+        let spans = tn::normalize(clean_sent, &self.opencc);
+        let mut items = g2p::g2p_spans(&spans, &self.jieba, &self.lexicon);
+
+        for item in &mut items {
+            let ClauseItem::Word(word) = item else {
+                continue;
+            };
+            if word.is_pre_phonemized {
+                continue;
+            }
+            for tok in &mut word.tokens {
+                let pos = tok
+                    .span
+                    .map(|s| s.char_start)
+                    .unwrap_or(tok.char_pos);
+                if pos >= chars.len() || chars[pos] != tok.ch {
+                    continue;
+                }
+                if let Some(py) = pred.pinyin.get(pos).and_then(|o| o.as_deref()) {
+                    self.merge_neural(tok, py, confs.get(pos).copied().unwrap_or(1.0));
+                }
+                out[pos] = if tok.is_erhua {
+                    "r5".to_string()
+                } else {
+                    tok.syl.to_cpp_pinyin()
+                };
+            }
+        }
+        out
+    }
+
+    /// Predict per-char pre-sandhi CPP pinyin (`r5` for erhua) with live `MiliYomiZh` + confidence guard.
+    #[cfg(feature = "neural-yomi")]
+    pub fn predict_sentence_pre_sandhi_with_neural(
+        &self,
+        clean_sent: &str,
+        yomi: &MiliYomiZh,
+    ) -> Vec<String> {
+        let (pred, confs) = yomi.predict_with_conf(clean_sent);
+        self.predict_sentence_pre_sandhi_from_pred(clean_sent, &pred, &confs)
     }
 }
 

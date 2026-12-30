@@ -12,10 +12,19 @@ static NON_ERHUA_LIST: &[&str] = &[
     "儿女", "儿歌", "儿科", "儿戏", "宠儿", "育儿", "小儿", "婴幼儿", "新生儿", "早产儿",
     "混血儿", "幸运儿", "弄潮儿", "骄儿", "爱儿", "儿媳", "儿孙", "儿时", "儿化", "儿茶",
     "儿马", "儿郎", "弃儿", "遗腹儿", "独生儿", "流浪儿", "虎儿", "龙儿",
-    "凤儿", "宁馨儿", "产儿", "娇儿", "痴儿", "傻儿", "蠢儿", "病儿", "患儿", "死儿",
+    "凤儿", "宁馨儿", "产儿", "痴儿", "傻儿", "蠢儿", "病儿", "患儿", "死儿",
     "生儿", "养儿", "女儿家", "女儿红", "女儿国", "儿童节", "儿童剧", "儿童画", "孤儿院",
     "幼儿园", "托儿所", "妇儿", "母儿", "亲子儿", "少儿版", "儿科学", "儿茶素", "儿皇帝",
     "儿戏事", "男儿汉", "好男儿", "健儿们", "宠儿们", "育儿经", "育儿嫂", "婴儿车", "婴儿床",
+    "孩儿", "徒儿", "侄儿", "外甥儿", "可怜儿", "妻儿", "乳儿", "胎婴儿", "低龄儿", "学龄儿",
+    "双胎儿", "多胎儿", "试管儿", "足月儿", "巨大儿", "高危儿", "危重儿", "待产儿", "顺产儿", "难产儿",
+    "畸形儿", "残疾儿", "留守儿", "失学儿", "超生儿", "二胎儿", "三胎儿", "托儿", "寄养儿", "收养儿",
+    "抱养儿", "过继儿", "私生儿", "庶儿", "嫡儿", "义儿", "干儿", "亲儿", "苦命儿", "薄命儿",
+    "好儿郎", "男儿郎", "儿辈", "儿曹", "儿徒", "儿婿", "儿妇", "儿夫", "儿态", "儿心",
+    "儿音", "儿语", "儿啼", "儿医", "儿保", "儿药", "儿龄", "儿读", "儿书", "儿舞",
+    "儿媳妇", "儿女情", "儿孙满堂", "中华儿女", "华夏儿女", "炎黄儿女", "英雄儿女",
+    "运动健儿", "体育健儿", "奥运健儿", "时代宠儿", "幸运儿们", "弄潮儿们", "帖木儿", "铁木儿",
+    "坎儿井", "叶儿羌",
 ];
 
 /// Curated ~550 common Mandarin lexical erhua words.
@@ -217,7 +226,44 @@ static ERHUA_LIST: &[&str] = &[
     "砍价儿", "还价儿", "讨价儿", "讲价儿", "报价儿", "开价儿", "出价儿", "竞价儿", "定价儿", "标价儿",
     "特价儿", "半价儿", "原价儿", "现价儿", "低价儿", "高价儿", "平价儿", "天价儿", "底价儿", "限价儿",
     "差价儿", "溢价儿", "折价儿", "估价儿", "计价儿", "议价儿", "批价儿", "实价儿", "虚价儿", "明码标价儿",
+    "担儿", "扁担儿", "挑担儿", "书页儿", "页儿", "药方儿", "方儿", "偏方儿", "秘方儿", "茶壶儿",
+    "酒壶儿", "水壶儿", "暖壶儿", "茶杯儿", "酒杯儿", "水杯儿", "瓦罐儿", "陶罐儿", "大碗儿", "小碗儿",
+    "汤碗儿", "油瓶儿", "醋瓶儿", "提篮儿", "针线儿", "活计儿", "家什儿", "零碎儿", "墙根儿", "树根儿",
+    "耳根儿", "门框儿", "窗框儿", "相框儿", "画框儿", "门环儿", "门墩儿", "台阶儿", "石阶儿", "院门儿",
+    "村头儿", "桥头儿", "街头儿", "巷头儿", "床头儿", "心头儿", "眉头儿", "肩头儿", "舌头儿", "骨头儿",
+    "石头儿", "木头儿", "砖头儿", "块头儿", "个头儿", "势头儿", "苗头儿", "甜头儿", "苦头儿", "奔头儿",
+    "盼头儿", "念头儿", "源头儿", "尽头儿", "头绪儿", "规矩儿", "名堂儿", "来头儿", "派头儿", "彩头儿",
+    "兆头儿", "馒头儿", "窝头儿", "窝窝头儿", "蒜头儿", "葱头儿", "丫头儿", "小丫头儿", "竹竿儿", "木棍儿",
+    "铁棍儿", "担子儿", "牌子儿", "条子儿", "块子儿", "单子儿", "票子儿", "册子儿", "稿子儿",
+    "折子儿", "方子儿", "丸子儿", "饺子儿", "包子儿", "饼子儿", "果子儿", "瓜子儿", "豆子儿", "枣子儿",
+    "桃子儿", "梨子儿", "杏子儿", "橘子儿", "栗子儿", "柿子儿", "柚子儿", "梅子儿", "李子儿", "茄子儿",
+    "辣子儿", "蒜泥儿", "姜末儿", "米饭儿", "面片儿", "疙瘩汤儿", "油饼儿", "烧饼儿", "煎饼儿", "月饼儿",
+    "薄饼儿", "馅饼儿", "小菜儿", "凉菜儿", "咸菜儿", "泡菜儿", "酱菜儿", "青菜儿", "白菜儿", "菠菜儿",
+    "芹菜儿", "韭菜儿", "香菜儿", "野菜儿", "饭菜儿", "酒菜儿", "下酒菜儿", "点心儿", "零嘴儿", "吃食儿",
+    "干粮儿", "口粮儿", "茶水儿", "井水儿", "河水儿", "泉水儿", "雨水儿", "雪水儿", "露水儿", "雨点儿",
+    "雪点儿", "斑点儿", "亮点儿", "难点儿", "要点儿", "特点儿", "优点儿", "缺点儿", "笑点儿",
+    "泪点儿", "起点儿", "终点儿", "站台儿", "窗台儿", "阳台儿", "灶台儿", "柜台儿", "戏台儿", "舞台儿",
+    "讲台儿", "花坛儿", "酒坛儿", "菜坛儿", "大路儿", "小路儿", "土路儿", "山路儿", "水路儿", "门路儿",
+    "活路儿", "生路儿", "退路儿", "后路儿", "出路儿", "套路儿", "思路儿", "字帖儿", "请帖儿", "喜帖儿",
+    "药帖儿", "画册儿", "相册儿", "名册儿", "手册儿", "书签儿", "标签儿", "牙签儿", "竹签儿", "木签儿",
+    "肉串儿", "羊肉串儿", "糖葫芦儿", "冰糖葫芦儿", "风筝儿", "毽子儿", "陀螺儿", "弹珠儿", "玻璃球儿", "泥人儿",
+    "面人儿", "糖人儿", "草人儿", "木偶儿", "小人儿", "美人儿", "佳人儿", "熟人儿", "亲人儿", "心上人儿",
+    "意中人儿", "可人儿", "老实人儿", "明白人儿", "生意人儿", "手艺人儿", "读书人儿", "有心人儿", "过来人儿", "同路人儿",
+    "身边人儿", "雪人儿", "布娃娃儿", "洋娃娃儿", "胖娃娃儿", "小娃娃儿",
 ];
+
+const PRODUCTIVE_ERHUA_HEADS: &str = "担摊页方碗篮筐盆瓶罐杯壶锅盘碟勺筷刀钩钉绳线带扣兜袋包盒箱车船房院屋墙窗帘桌凳椅柜架床被窝袖领裙裤衫鞋袜帽镜伞扇灯票单本册帖签条片块根件份颗粒瓣滴丝缕撮捧捆串对双套拨阵趟回遭口门洞缝坑沟坡弯角边沿尖底盖圈堆影声韵调腔味劲气信话词句字画歌曲戏招谱格数准活班摊馆店铺园巷村桥台坛路道步眼眉唇鼻腕丫掌头尾梢叶枝芽苗花果瓜豆枣桃梨杏梅柿橘馅皮面粉丁沫渣屑籽核瓤刺藤草树鱼鸟虫猫狗羊马牛猪兔鸡鸭鹅猴驴蝶蜂风火烟水汤汁油酒茶糖菜饼糕串卷丸蛋辫印疤结空茬辙窍档样价队伴伙俩点牌球";
+const TRANSLITERATION_FOLLOWERS: &str = "遗族羌";
+
+fn has_transliteration_follower(chars: &[char], idx: usize) -> bool {
+    chars
+        .get(idx + 1)
+        .is_some_and(|&next| TRANSLITERATION_FOLLOWERS.contains(next))
+}
+
+const ERHUA_NUMERAL_PREV: &str = "一二两三四五六七八九十几半这那哪每整满";
+const ERHUA_CLASSIFIER_HEADS: &str = "担摊页方碗篮筐盆瓶罐杯壶锅盘碟勺筷把撮捧捆串对双套拨阵趟回遭口条片块根件份颗粒瓣滴丝缕段节截句行圈堆股溜盒箱包袋兜";
+const ERHUA_MODIFIER_PREV: &str = "小大老破旧新红白黑青黄绿圆方长短厚薄竹木铁铜瓦陶瓷纸布皮棉丝草石土茶饭菜酒水药书画花果瓜豆肉面米糖油盐";
 
 fn erhua_set() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
@@ -245,13 +291,57 @@ pub fn is_lexical_erhua_word(word: &str) -> bool {
     erhua_set().contains(word)
 }
 
+/// Check if `chars[idx] == '儿'` is locked as lexical `er2` by `NON_ERHUA_LIST` or clause-initial
+/// position.
+///
+/// Exact/longer `ERHUA_LIST` matches ending at `idx` (e.g. `闺女儿` over `女儿`, `一点儿` over
+/// forward `儿时` in `一点儿时间`) take precedence.
+pub fn is_non_erhua_at(chars: &[char], idx: usize) -> bool {
+    if chars.get(idx) != Some(&'儿') {
+        return false;
+    }
+    if idx == 0 {
+        return true;
+    }
+    let mut best_erhua_len = 0usize;
+    for len in (2..=4).rev() {
+        if idx + 1 >= len {
+            let s: String = chars[idx + 1 - len..=idx].iter().collect();
+            if erhua_set().contains(s.as_str()) {
+                best_erhua_len = len;
+                break;
+            }
+        }
+    }
+
+    let n = chars.len();
+    for start in idx.saturating_sub(3)..=idx {
+        for end in (idx + 1)..=(idx + 4).min(n) {
+            let span_len = end - start;
+            if span_len < 2 {
+                continue;
+            }
+            if start == idx && best_erhua_len > span_len {
+                continue;
+            }
+            if span_len >= best_erhua_len {
+                let s: String = chars[start..end].iter().collect();
+                if non_erhua_set().contains(s.as_str()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Check if a 2-to-4 char suffix ending at `chars[idx] == '儿'` is a curated lexical erhua word.
 ///
 /// Exact/longer `ERHUA_LIST` matches take precedence over shorter overlapping `NON_ERHUA_LIST`
 /// matches (e.g. `闺女儿` over `女儿`), and forward `NON_ERHUA_LIST` matches starting at `idx`
 /// (e.g. `儿时` in `一点儿时间`) do not override an explicit erhua match ending at `idx`.
 pub fn is_erhua_at(chars: &[char], idx: usize) -> bool {
-    if chars.get(idx) != Some(&'儿') {
+    if chars.get(idx) != Some(&'儿') || idx == 0 {
         return false;
     }
     let mut best_erhua_len = 0usize;
@@ -264,23 +354,50 @@ pub fn is_erhua_at(chars: &[char], idx: usize) -> bool {
             }
         }
     }
-    if best_erhua_len == 0 {
+    if best_erhua_len == 0 || has_transliteration_follower(chars, idx) {
         return false;
     }
+    !is_non_erhua_at(chars, idx)
+}
 
-    let n = chars.len();
-    for start in idx.saturating_sub(3)..idx {
-        for end in (idx + 1)..=(idx + 4).min(n) {
-            let span_len = end - start;
-            if span_len >= best_erhua_len {
-                let s: String = chars[start..end].iter().collect();
-                if non_erhua_set().contains(s.as_str()) {
-                    return false;
-                }
-            }
+/// Productive Mandarin erhua detector for rule-only mode.
+///
+/// Matches curated `ERHUA_LIST` plus productive classifier (`一担儿`, `两页儿`) and concrete
+/// noun/diminutive compounds (`旧书摊儿`, `青瓷碗儿`, `红药方儿`) while preserving 100% precision
+/// on `NON_ERHUA_LIST`, word-initial `儿X`, and place/organization names (`ns`/`nt`).
+pub fn is_productive_erhua_at(
+    chars: &[char],
+    idx: usize,
+    is_word_initial_multi: bool,
+    word_pos: &str,
+) -> bool {
+    if chars.get(idx) != Some(&'儿')
+        || idx == 0
+        || is_word_initial_multi
+        || matches!(word_pos, "ns" | "nt")
+    {
+        return false;
+    }
+    if is_non_erhua_at(chars, idx) || has_transliteration_follower(chars, idx) {
+        return false;
+    }
+    if is_erhua_at(chars, idx) {
+        return true;
+    }
+    let prev = chars[idx - 1];
+    if idx >= 2 {
+        let prev2 = chars[idx - 2];
+        if ERHUA_NUMERAL_PREV.contains(prev2) && ERHUA_CLASSIFIER_HEADS.contains(prev) {
+            return true;
+        }
+        if ERHUA_MODIFIER_PREV.contains(prev2) && PRODUCTIVE_ERHUA_HEADS.contains(prev) {
+            return true;
         }
     }
-    true
+    if PRODUCTIVE_ERHUA_HEADS.contains(prev) {
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]

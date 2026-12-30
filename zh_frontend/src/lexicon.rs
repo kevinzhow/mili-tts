@@ -166,12 +166,14 @@ impl Lexicon {
 
     /// O(log N) lookup in the delta-filtered phrase table.
     pub fn lookup_phrase(&self, phrase: &str) -> Option<Vec<SyllableEntry<'_>>> {
-        // Suppress archaic / rare 2-char upstream entries that corrupt modern Mandarin:
+        // Suppress archaic / context-blind 2-char upstream entries that corrupt modern Mandarin:
         // - `将将` (classical `qiang1 qiang1` vs modern `jiang1 jiang1`)
         // - `的的` / `了了` (rare literary `di2 di2` / `liao3 liao3` vs emphatic repeated particles;
         //   real lexical compounds like `目的`, `的确`, `的的喀喀湖`, `了解`, `不了了之`, `不甚了了`
-        //   remain intact as separate entries).
-        if matches!(phrase, "将将" | "的的" | "了了") {
+        //   remain intact as separate entries)
+        // - `引着` / `蒙着` / `熏着` (upstream maps them unconditionally to resultative `zhao2`,
+        //   corrupting everyday/vernacular aspectual `V+着` like `引着大家`, `蒙着眼睛`, `熏着腊肉`).
+        if matches!(phrase, "将将" | "的的" | "了了" | "引着" | "蒙着" | "熏着") {
             return None;
         }
         let target = phrase.as_bytes();

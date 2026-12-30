@@ -6,6 +6,7 @@ use jieba_rs::Jieba;
 
 use crate::erhua;
 use crate::lexicon::Lexicon;
+use crate::polyphone_words::{Core, PolyphoneWords};
 use crate::symbols::{parse_pinyin, ParsedSyllable, SYM_ER};
 use crate::tn::{NormSpan, PunctKind};
 use crate::TextSpan;
@@ -35,6 +36,8 @@ pub struct CharToken {
     pub is_erhua: bool,
     /// Provenance of the current reading before optional neural disambiguation.
     pub source: ResolutionSource,
+    /// The words around the character settle the reading (`polyphone_words.txt`); the model does not change it.
+    pub settled: bool,
     /// Original char index when aligning back to a raw sentence (used by `predict_char_pinyin_cpp`).
     pub char_pos: usize,
     /// Original-input span covering the source text that produced this token.
@@ -119,8 +122,18 @@ fn resolve_hanzi_words(words: &mut [WordUnit], jieba: &Jieba, lexicon: &Lexicon)
                 if entries.len() == total_chars {
                     let mut ei = 0usize;
                     for w in &mut words[wi..wi + k] {
+                        // `买|了|不` is no `了不`: a function word keeps its own reading.
+                        let function_word = w.tokens.len() == 1
+                            && matches!(w.pos.as_str(), "uj" | "ul" | "uz" | "p" | "c" | "d" | "y");
                         for tok in &mut w.tokens {
                             let parsed = entries[ei].to_parsed();
+                            if function_word && tok.ch != '儿' && tok.syl != parsed {
+                                ei += 1;
+                                continue;
+                            }
+                            tok.is_erhua = tok.ch == '儿'
+                                && parsed.tone == 5
+                                && parsed.final_id == SYM_ER;
                             tok.lexical_tone = parsed.tone;
                             tok.syl = parsed;
                             tok.source = ResolutionSource::LexiconPhrase;
@@ -151,6 +164,9 @@ fn resolve_hanzi_words(words: &mut [WordUnit], jieba: &Jieba, lexicon: &Lexicon)
             if entries.len() == w.tokens.len() {
                 for (tok, entry) in w.tokens.iter_mut().zip(entries.into_iter()) {
                     let parsed = entry.to_parsed();
+                    tok.is_erhua = tok.ch == '儿'
+                        && parsed.tone == 5
+                        && parsed.final_id == SYM_ER;
                     tok.lexical_tone = parsed.tone;
                     tok.syl = parsed;
                     tok.source = ResolutionSource::LexiconPhrase;
@@ -182,6 +198,9 @@ fn resolve_hanzi_words(words: &mut [WordUnit], jieba: &Jieba, lexicon: &Lexicon)
                         if entries.len() == sub_len {
                             for k in 0..sub_len {
                                 let parsed = entries[k].to_parsed();
+                                w.tokens[ci + k].is_erhua = w.tokens[ci + k].ch == '儿'
+                                    && parsed.tone == 5
+                                    && parsed.final_id == SYM_ER;
                                 w.tokens[ci + k].lexical_tone = parsed.tone;
                                 w.tokens[ci + k].syl = parsed;
                                 w.tokens[ci + k].source = ResolutionSource::LexiconPhrase;
@@ -198,7 +217,7 @@ fn resolve_hanzi_words(words: &mut [WordUnit], jieba: &Jieba, lexicon: &Lexicon)
 
     // 3. General Mandarin POS-aware polyphone & particle disambiguation
     //    (only touches tokens NOT locked by a lexical phrase match).
-    apply_pos_polyphone_rules(words);
+    apply_pos_polyphone_rules(words, jieba);
 
     // `A一A` verb reduplication consistency (`数一数`, `量一量`, `切一切`),
     // guarded against locked phrases (`数量一量`) and `一X一X` repetition (`那一个一个`).
@@ -256,7 +275,6 @@ fn resolve_hanzi_words(words: &mut [WordUnit], jieba: &Jieba, lexicon: &Lexicon)
         }
     }
 
-    // 4. Curated lexical erhua detection across the flattened char sequence of this run.
     let mut flat_chars: Vec<char> = Vec::new();
     let mut flat_map: Vec<(usize, usize)> = Vec::new();
     for (w_idx, w) in words.iter().enumerate() {
@@ -269,8 +287,33 @@ fn resolve_hanzi_words(words: &mut [WordUnit], jieba: &Jieba, lexicon: &Lexicon)
         }
     }
     for (fi, &ch) in flat_chars.iter().enumerate() {
-        if ch == '儿' && erhua::is_erhua_at(&flat_chars, fi) {
-            let (w_idx, t_idx) = flat_map[fi];
+        if ch != '儿' {
+            continue;
+        }
+        let (w_idx, t_idx) = flat_map[fi];
+        let is_dict_word_initial_er = t_idx == 0
+            && words[w_idx].tokens.len() >= 2
+            && jieba.has_word(&words[w_idx].surface);
+        if is_dict_word_initial_er || erhua::is_non_erhua_at(&flat_chars, fi) {
+            let tok = &mut words[w_idx].tokens[t_idx];
+            tok.is_erhua = false;
+            if tok.syl.tone == 5 || tok.syl.final_id != SYM_ER {
+                if let Some(er2) = parse_pinyin("er2") {
+                    tok.syl = er2;
+                    tok.lexical_tone = 2;
+                }
+            }
+            tok.source = ResolutionSource::FixedSpan;
+        } else if !matches!(words[w_idx].pos.as_str(), "ns" | "nt")
+            && (erhua::is_erhua_at(&flat_chars, fi)
+                || (!words[w_idx].tokens[t_idx].is_locked_phrase()
+                    && erhua::is_productive_erhua_at(
+                        &flat_chars,
+                        fi,
+                        is_dict_word_initial_er,
+                        &words[w_idx].pos,
+                    )))
+        {
             let tok = &mut words[w_idx].tokens[t_idx];
             tok.is_erhua = true;
             tok.syl = make_erhua_syllable();
@@ -279,13 +322,472 @@ fn resolve_hanzi_words(words: &mut [WordUnit], jieba: &Jieba, lexicon: &Lexicon)
         }
     }
 
-    // 5. `行` after a number: a party of people (`一行人` xing2) or a counted line (`两行字` hang2).
-    // Fixed, so that a neural reading does not replace it.
+    apply_industry_and_redup_xing(&flat_chars, &flat_map, words, jieba);
+    apply_zhe_context_rules(&flat_chars, &flat_map, words);
+    apply_dan_context_rules(&flat_chars, &flat_map, words);
+    apply_kong_rules(words);
+    apply_polyphone_words(&flat_chars, &flat_map, words, jieba, lexicon);
+
     for (fi, &(w_idx, t_idx)) in flat_map.iter().enumerate() {
         if let Some(py) = counted_xing(&flat_chars, fi, jieba) {
             let tok = &mut words[w_idx].tokens[t_idx];
             set_pinyin(tok, py);
             tok.source = ResolutionSource::FixedSpan;
+        }
+    }
+}
+
+/// `polyphone_words.txt`, kept from matching across the words the segmenter found: `上当` is not in
+/// `马上|当面`. Only words the dictionary knows count, the segmenter also makes up `里种`.
+fn apply_polyphone_words(
+    chars: &[char],
+    flat_map: &[(usize, usize)],
+    words: &mut [WordUnit],
+    jieba: &Jieba,
+    lexicon: &Lexicon,
+) {
+    let table = PolyphoneWords::get();
+    // Word limits and whether the dictionary knows the word. A made-up word (`慎重考虑`) is cut again into known ones.
+    let mut extents: Vec<(usize, usize, bool)> = Vec::with_capacity(chars.len());
+    let mut add = |len: usize, known: bool| {
+        let start = extents.len();
+        extents.extend(std::iter::repeat_n((start, start + len, known), len));
+    };
+    let mut rest = chars;
+    for word in words.iter() {
+        let (own, after) = rest.split_at(word.tokens.len());
+        rest = after;
+        let text: String = own.iter().collect();
+        if jieba.has_word(&text) || own.len() < 3 {
+            add(own.len(), jieba.has_word(&text));
+        } else {
+            for piece in jieba.cut(&text, false) {
+                add(piece.word.chars().count(), jieba.has_word(piece.word));
+            }
+        }
+    }
+    for (at, &(w_idx, t_idx)) in flat_map.iter().enumerate() {
+        if words[w_idx].tokens[t_idx].source == ResolutionSource::FixedSpan {
+            continue;
+        }
+        let extent = |i: usize| (extents[i].0, extents[i].1);
+        let known = |i: usize| extents[i].2;
+        let accept = |core: Core, guess: bool| {
+            let own = extent(at);
+            let contains_core = own.0 <= core.start && core.end <= own.1;
+            if own != (core.start, core.end) && (own.0 < core.start || core.end < own.1) && known(at) {
+                // `动画片儿` holds `片儿`, but `慎重考虑` holds no `重考`. The dictionary's reading of the
+                // longer word goes first.
+                let word = |a: usize, b: usize| jieba.has_word(&chars[a..b].iter().collect::<String>());
+                let across = own.0 < core.start
+                    && core.end < own.1
+                    && word(core.start - 1, core.start + 1)
+                    && word(core.end - 1, core.end + 1);
+                return contains_core
+                    && !across
+                    && (guess || core.end - core.start > 1)
+                    && lexicon.lookup_phrase(&chars[own.0..own.1].iter().collect::<String>()).is_none();
+            }
+            let cuts_start = core.start_fixed && extent(core.start).0 < core.start && known(core.start);
+            let cuts_end = core.end_fixed && extent(core.end - 1).1 > core.end && known(core.end - 1);
+            !cuts_start && !cuts_end
+        };
+        if let Some(reading) = table.reading(chars, at, accept) {
+            let tok = &mut words[w_idx].tokens[t_idx];
+            if reading.guess && tok.source != ResolutionSource::SingleCharFallback {
+                continue;
+            }
+            if tok.source != ResolutionSource::LexiconPhrase || tok.syl != reading.syl {
+                tok.source = ResolutionSource::ContextRule;
+            }
+            tok.lexical_tone = reading.syl.tone;
+            tok.syl = reading.syl.clone();
+            if !reading.guess {
+                tok.settled = true;
+            }
+        }
+    }
+}
+
+const XING_VERB_PREFIXES: &str = "执进推实举发运通出步飞航流盛并先强自另随同游巡潜远送践履奉施";
+const DIAN_ZHE_ASPECT_FOLLOWERS: &str = "头名数菜指脚";
+const DAN_VERB_FOLLOWERS: &str = "心忧任当保负待搁惊责承着起";
+const DAN_VERB_PREFIXES: &str = "承负分共";
+
+fn is_counted_people_party(prev1: char, after: &[char]) -> bool {
+    let next1 = after.first().copied().unwrap_or('\0');
+    prev1 == '一' && (next1 == '人' || (is_number_char(next1) && after.get(1) == Some(&'人')))
+}
+
+fn starts_xing_word(chars: &[char], at: usize, jieba: &Jieba) -> bool {
+    let after = &chars[at + 1..];
+    let next = after.first().copied().unwrap_or('\0');
+    if "动为程李政使走驶踪径贿骗凶医善礼军囊装销刺窃权省宫者人".contains(next) {
+        return true;
+    }
+    if matches!(
+        after.get(..2),
+        Some(['不', '通' | '行']) | Some(['得', '通']) | Some(['车', '道'])
+    ) {
+        return true;
+    }
+    let word = |n: usize| {
+        after.len() >= n && jieba.has_word(&chars[at..=at + n].iter().collect::<String>())
+    };
+    !matches!(
+        next,
+        '\0' | '行' | '业' | '当' | '家' | '话' | '规' | '情' | '列' | '距' | '首' | '尾' | '内'
+            | '里' | '中' | '间' | '长' | '员' | '市' | '货' | '头' | '会' | '礼'
+    ) && (word(1) || word(2))
+}
+
+fn apply_industry_and_redup_xing(
+    chars: &[char],
+    flat_map: &[(usize, usize)],
+    words: &mut [WordUnit],
+    jieba: &Jieba,
+) {
+    let n = chars.len();
+    for fi in 0..n {
+        if chars[fi] != '行' {
+            continue;
+        }
+        let (w_idx, t_idx) = flat_map[fi];
+        if words[w_idx].tokens[t_idx].is_locked_phrase() {
+            continue;
+        }
+        let prev1 = if fi >= 1 { chars[fi - 1] } else { '\0' };
+        let prev2 = if fi >= 2 { chars[fi - 2] } else { '\0' };
+        let after = &chars[fi + 1..];
+        let next1 = after.first().copied().unwrap_or('\0');
+
+        if is_counted_people_party(prev1, after) || starts_xing_word(chars, fi, jieba) {
+            continue;
+        }
+
+        let trade_verb_prev1 = "干做入转改隔跨各本外内".contains(prev1);
+        let trade_verb_num = matches!(prev1, '一' | '这' | '那' | '哪')
+            && "干做入转改隔跨爱精懂".contains(prev2);
+        let trade_dem_pred = matches!(prev1, '这' | '那' | '哪')
+            && next1 != '\0'
+            && !"吗吧啊呢么了".contains(next1)
+            && (matches!(
+                next1,
+                '里' | '内' | '中' | '的' | '很' | '太' | '真' | '挺' | '最' | '都' | '也'
+                    | '就' | '好' | '难' | '赚' | '挣' | '吃' | '火' | '卷' | '水' | '门'
+            ) || matches!(
+                after.get(..2),
+                Some(['不', '好' | '容' | '赚' | '挣' | '太' | '算' | '简' | '轻'])
+            ));
+
+        if trade_verb_prev1 || trade_verb_num || trade_dem_pred {
+            set_pinyin(&mut words[w_idx].tokens[t_idx], "hang2");
+            continue;
+        }
+
+        if prev1 == '一' && prev2 == '行' && fi >= 5 && chars[fi - 3] == '行' && chars[fi - 4] == '一' {
+            set_pinyin(&mut words[w_idx].tokens[t_idx], "hang2");
+        }
+    }
+
+    for fi in 0..n.saturating_sub(1) {
+        if chars[fi] != '行' || chars[fi + 1] != '行' {
+            continue;
+        }
+        let (w0, t0) = flat_map[fi];
+        let (w1, t1) = flat_map[fi + 1];
+        if words[w0].tokens[t0].is_locked_phrase() || words[w1].tokens[t1].is_locked_phrase() {
+            continue;
+        }
+        let prev1 = if fi >= 1 { chars[fi - 1] } else { '\0' };
+        let prev2 = if fi >= 2 { chars[fi - 2] } else { '\0' };
+        let next2 = chars.get(fi + 2).copied().unwrap_or('\0');
+
+        if XING_VERB_PREFIXES.contains(prev1) {
+            continue;
+        }
+        if prev1 == '一' && "干做入转改隔跨爱".contains(prev2) {
+            continue;
+        }
+        if next2 == '好' || next2 == '行' || starts_xing_word(chars, fi + 1, jieba) {
+            continue;
+        }
+        let redup_trade_or_line = "出都有皆各尽全能会是字诗词句泪树柳白代文数".contains(next2)
+            || (prev1 == '一' && next2 == '的');
+        if redup_trade_or_line {
+            set_pinyin(&mut words[w0].tokens[t0], "hang2");
+            set_pinyin(&mut words[w1].tokens[t1], "hang2");
+        }
+    }
+}
+
+fn apply_zhe_context_rules(
+    chars: &[char],
+    flat_map: &[(usize, usize)],
+    words: &mut [WordUnit],
+) {
+    let n = chars.len();
+    for fi in 1..n {
+        if chars[fi] != '着' {
+            continue;
+        }
+        let prev = chars[fi - 1];
+        let next = chars.get(fi + 1).copied().unwrap_or('\0');
+        let (w_idx, t_idx) = flat_map[fi];
+        match prev {
+            '引' if next == '火' => set_pinyin(&mut words[w_idx].tokens[t_idx], "zhao2"),
+            '蒙' if next == '\0'
+                || (next == '了' && chars.get(fi + 2).copied().unwrap_or('\0') == '\0') =>
+            {
+                let (pw, pt) = flat_map[fi - 1];
+                set_pinyin(&mut words[pw].tokens[pt], "meng1");
+                set_pinyin(&mut words[w_idx].tokens[t_idx], "zhao2");
+            }
+            '熏' if next == '了' || next == '\0' => {
+                set_pinyin(&mut words[w_idx].tokens[t_idx], "zhao2");
+            }
+            '点' if DIAN_ZHE_ASPECT_FOLLOWERS.contains(next) => {
+                set_pinyin(&mut words[w_idx].tokens[t_idx], "zhe5");
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_dan_context_rules(
+    chars: &[char],
+    flat_map: &[(usize, usize)],
+    words: &mut [WordUnit],
+) {
+    let n = chars.len();
+    for fi in 0..n {
+        if chars[fi] != '担' {
+            continue;
+        }
+        let (w_idx, t_idx) = flat_map[fi];
+        if words[w_idx].tokens[t_idx].is_locked_phrase() {
+            continue;
+        }
+        let prev1 = if fi >= 1 { chars[fi - 1] } else { '\0' };
+        let prev2 = if fi >= 2 { chars[fi - 2] } else { '\0' };
+        let next1 = chars.get(fi + 1).copied().unwrap_or('\0');
+
+        if DAN_VERB_FOLLOWERS.contains(next1) || DAN_VERB_PREFIXES.contains(prev1) {
+            continue;
+        }
+
+        let is_erhua_load = next1 == '儿';
+        let is_classifier_load = "一二两三四五六七八九十百千万几半整满这那每".contains(prev1);
+        let is_direct_verb_obj = "挑扛歇放卸压顶接换卖买称装重轻空".contains(prev1);
+        let is_aspect_verb_obj =
+            "着了下去起稳好".contains(prev1) && "挑扛歇放卸压顶接换".contains(prev2);
+
+        if is_erhua_load || is_classifier_load || is_direct_verb_obj || is_aspect_verb_obj {
+            set_pinyin(&mut words[w_idx].tokens[t_idx], "dan4");
+        }
+    }
+}
+
+fn is_kong1_right_char(ch: char) -> bool {
+    "气间调中军手前想虚洞谈话壳心降袭运战域姐港难管乘投旷灵寂荡翻转集腔仓城穴口欢腹瓶碗杯车箱盒".contains(ch)
+}
+
+fn is_kong1_left_char(ch: char) -> bool {
+    "天航太真高低夜星晴领防升凌悬架镂掏清卖做买凭横长碧半上下虚时落扑看扫洗放排净全".contains(ch)
+}
+
+/// Word-boundary-safe disambiguation for `空` (`kong4` free-time/gap compounds vs `kong1` air/space/empty
+/// compounds). Marks unambiguous dictionary compounds as `FixedSpan` so noisy neural predictions cannot
+/// flip intact `有空`/`得空`/`空余`/`空档` to `kong1` or flip `没空气`/`空地导弹` to `kong4`.
+fn apply_kong_rules(words: &mut [WordUnit]) {
+    if !words
+        .iter()
+        .any(|w| !w.is_pre_phonemized && w.surface.contains('空'))
+    {
+        return;
+    }
+
+    let n = words.len();
+    let meta: Vec<(String, String)> = words
+        .iter()
+        .map(|w| (w.surface.clone(), w.pos.clone()))
+        .collect();
+
+    for i in 0..n {
+        if words[i].is_pre_phonemized || !meta[i].0.contains('空') {
+            continue;
+        }
+        let surf = meta[i].0.as_str();
+        let prev = if i > 0 { meta[i - 1].0.as_str() } else { "" };
+        let prev2 = if i > 1 { meta[i - 2].0.as_str() } else { "" };
+        let next = if i + 1 < n { meta[i + 1].0.as_str() } else { "" };
+        let next_pos = if i + 1 < n { meta[i + 1].1.as_str() } else { "" };
+        let wlen = words[i].tokens.len();
+        let next_allows_kong4 = next.is_empty()
+            || matches!(
+                next,
+                "儿" | "吗" | "呢" | "了" | "吧" | "啊" | "嘛" | "去" | "来" | "一起" | "再"
+                    | "就" | "的话"
+            )
+            || matches!(next_pos, "v" | "vn" | "d" | "y" | "c");
+
+        for t_idx in 0..wlen {
+            if words[i].tokens[t_idx].ch != '空' {
+                continue;
+            }
+            if words[i].tokens[t_idx].no_sandhi
+                || words[i].tokens[t_idx].source == ResolutionSource::FixedSpan
+            {
+                continue;
+            }
+
+            let resolved: Option<&'static str> = if wlen >= 2 {
+                let prev_in_word = if t_idx > 0 {
+                    Some(words[i].tokens[t_idx - 1].ch)
+                } else {
+                    None
+                };
+                let next_in_word = words[i].tokens.get(t_idx + 1).map(|t| t.ch);
+
+                let is_air_ground_kongdi = (surf == "空地"
+                    && matches!(
+                        next,
+                        "导弹" | "一体" | "协同" | "作战" | "联合" | "通信" | "雷达" | "射击"
+                            | "攻击" | "制导" | "武器"
+                    ))
+                    || (surf.starts_with("空地") && surf != "空地" && surf != "空地儿");
+
+                let is_tengkong_soar = (surf == "腾空"
+                    && next
+                        .chars()
+                        .next()
+                        .is_some_and(|c| matches!(c, '而' | '跃' | '飞' | '升')))
+                    || matches!(surf, "腾空而起" | "腾空跃起");
+
+                let is_kongkong = matches!(surf, "空空" | "两手空空" | "空空如也" | "空空荡荡");
+
+                if is_air_ground_kongdi || is_tengkong_soar || is_kongkong {
+                    Some("kong1")
+                } else if matches!(
+                    surf,
+                    "有空"
+                        | "没空"
+                        | "抽空"
+                        | "得空"
+                        | "填空"
+                        | "留空"
+                        | "补空"
+                        | "趁空"
+                        | "偷空"
+                        | "拨空"
+                        | "借空"
+                        | "挤空"
+                        | "没有空"
+                        | "哪有空"
+                        | "哪儿有空"
+                        | "有空儿"
+                        | "没空儿"
+                        | "抽空儿"
+                        | "得空儿"
+                        | "空儿"
+                        | "抽空来"
+                        | "有空来"
+                        | "抽空去"
+                        | "有空去"
+                        | "空闲"
+                        | "空余"
+                        | "空缺"
+                        | "空隙"
+                        | "空档"
+                        | "空当"
+                        | "空档儿"
+                        | "空当儿"
+                        | "空位"
+                        | "空位子"
+                        | "空白"
+                        | "空白处"
+                        | "空房"
+                        | "空房间"
+                        | "空格"
+                        | "空格键"
+                        | "空额"
+                        | "空名额"
+                        | "空子"
+                        | "钻空子"
+                        | "找空子"
+                        | "空地"
+                        | "空地儿"
+                ) || (next_allows_kong4
+                    && (matches!(
+                        surf,
+                        "抽个空" | "留个空" | "填个空" | "腾个空" | "补个空" | "找个空"
+                    ) || (surf == "个空"
+                        && matches!(
+                            prev,
+                            "抽" | "留" | "填" | "腾" | "补" | "找" | "有" | "没" | "没有"
+                                | "有没有"
+                        ))))
+                    || (surf == "空管"
+                        && matches!(prev, "有" | "没" | "没有" | "有没有" | "哪有")
+                        && ((prev == "有" && matches!(prev2, "哪" | "哪儿" | "哪里" | "谁"))
+                            || matches!(
+                                next,
+                                "这些" | "那些" | "这事" | "那事" | "闲事" | "别人" | "你" | "他"
+                                    | "她" | "他们" | "我们" | "咱们"
+                            )))
+                    || (matches!(surf, "空来" | "空去")
+                        && matches!(
+                            prev,
+                            "抽" | "留" | "填" | "腾" | "抽个" | "留个" | "填个" | "腾个"
+                                | "有" | "没" | "没有" | "有没有" | "个"
+                        ))
+                {
+                    Some("kong4")
+                } else if next_in_word.is_some_and(is_kong1_right_char)
+                    || prev_in_word.is_some_and(is_kong1_left_char)
+                {
+                    Some("kong1")
+                } else {
+                    None
+                }
+            } else {
+                // Standalone 1-char word `空`: guard against split `kong1` compounds and noun modifiers on the right.
+                let next_starts_kong1 = next
+                    .chars()
+                    .next()
+                    .is_some_and(|c| is_kong1_right_char(c) || matches!(c, '肚' | '着'));
+                if next_starts_kong1 || !next_allows_kong4 {
+                    None
+                } else {
+                    let prev_glued_v_ge = matches!(
+                        prev,
+                        "填个" | "留个" | "抽个" | "腾个" | "补个" | "找个" | "没个" | "有个"
+                            | "抽不出" | "腾不出" | "挤不出" | "找不出"
+                    );
+                    let prev_split_v_ge = matches!(prev, "个" | "一个")
+                        && matches!(
+                            prev2,
+                            "有" | "没" | "没有" | "有没有" | "抽" | "得" | "填" | "留" | "补"
+                                | "腾" | "找" | "抽出" | "腾出" | "留出" | "挤出" | "拨出"
+                        );
+                    let prev_direct_v = matches!(
+                        prev,
+                        "有没有" | "没有" | "哪有" | "哪儿有" | "有" | "没" | "抽" | "得" | "填"
+                            | "留" | "补" | "腾" | "趁" | "偷" | "拨" | "借" | "挤"
+                    );
+                    if prev_glued_v_ge || prev_split_v_ge || prev_direct_v {
+                        Some("kong4")
+                    } else {
+                        None
+                    }
+                }
+            };
+
+            if let Some(py) = resolved {
+                let tok = &mut words[i].tokens[t_idx];
+                set_pinyin(tok, py);
+                tok.source = ResolutionSource::FixedSpan;
+            }
         }
     }
 }
@@ -314,6 +816,9 @@ fn counted_xing(chars: &[char], at: usize, jieba: &Jieba) -> Option<&'static str
     if chars[at - 1] == '一' && (counted == '人' || (number > 0 && matches!(counted, '名' | '位'))) {
         return Some("xing2");
     }
+    if matches!(after.get(..2), Some(['不' | '得', '通'])) {
+        return Some("xing2");
+    }
     // `这一行动`, `十二行省`, `这一行不通`: `行` begins a word of its own. Asked of the dictionary, because the
     // segmenter also makes up `行写`. The characters listed follow a line far more often than they form that word.
     if !line && !"前内尾间空时同数点会包将至相".contains(next) {
@@ -326,6 +831,7 @@ fn counted_xing(chars: &[char], at: usize, jieba: &Jieba) -> Option<&'static str
         '一' if line || "第后上下前同每这那哪另换空".contains(before) => Some("hang2"),
         // `周三行吗`, the `五行` of the elements and `每行一步` are not lines.
         '五' if line || before == '第' || is_number_char(before) => Some("hang2"),
+        '五' => Some("xing2"),
         '二' | '三' | '四' | '六' if "周期拜初".contains(before) => Some("xing2"),
         '两' | '几' => Some("hang2"),
         // `选二行了`, `十行吗`: may be "will do".
@@ -398,8 +904,168 @@ fn is_bei_carry_next(next_surface: &str) -> bool {
         || next_surface.ends_with('袋')
 }
 
+fn listed(list: &str, word: &str) -> bool {
+    list.split_whitespace().any(|w| w == word)
+}
+
+/// `相似地，`, `安静地、`: the words before a clause-final `地` make an adverb. `干旱地`, `一片安静地` do not.
+fn ends_adverb(before: &[(String, String)]) -> bool {
+    const ADVERBS: &str = "相似 类似 相反 相对 相应 同样 奇怪 安静 如此";
+    const LAND: &str = "干旱 潮湿 肥沃 贫瘠 开阔 空旷 平坦 低洼 偏远 贫困 宜居";
+    let Some((word, pos)) = before.last() else {
+        return false;
+    };
+    let attributive = before.len() > 1 && matches!(before[before.len() - 2].1.as_str(), "m" | "q" | "u" | "uj");
+    let adverbial = matches!(pos.as_str(), "a" | "ad" | "an" | "d" | "z" | "i" | "l" | "b");
+    word.chars().count() > 1 && !listed(LAND, word) && (listed(ADVERBS, word) || adverbial && !attributive)
+}
+
+/// `摘 | 得 | 金牌`: a verb of getting whose `得` is no particle. `赢得很漂亮` is the exception.
+fn is_getting(verb: &str, next: &str) -> bool {
+    "拼摘征占夺赢取获购揽博搏觅谋求寻争斩赚换捞深愿喜".contains(verb)
+        && !next.starts_with(['很', '太', '更', '不', '这', '那', '比', '非', '挺', '真', '多', '面', '盆', '过', '起', '到', '上', '出'])
+}
+
+/// Characters whose reading as a surname (百家姓) is not their usual one.
+fn surname_reading(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        '曾' => "zeng1",
+        '单' => "shan4",
+        '解' => "xie4",
+        '仇' => "qiu2",
+        '查' => "zha1",
+        '区' => "ou1",
+        '朴' => "piao2",
+        '任' => "ren2",
+        '盖' => "ge3",
+        '葛' => "ge3",
+        '纪' => "ji3",
+        '宁' => "ning4",
+        '缪' => "miao4",
+        '肖' => "xiao1",
+        '翟' => "zhai2",
+        '覃' => "qin2",
+        '隗' => "wei3",
+        _ => return None,
+    })
+}
+
+/// Surname and given name of a person the segmenter tagged (`nr`) or put together itself (`曾志鹏/x`).
+fn apply_name_readings(word: &mut WordUnit, jieba: &Jieba) {
+    const SURNAMES: &str = "王李张刘陈杨赵黄周吴徐孙胡朱高林何郭马罗梁宋郑谢韩唐冯于董萧程曹袁邓许傅沈曾彭吕苏卢蒋蔡贾丁魏薛叶阎余潘杜戴夏钟汪田\
+        任姜范方石姚谭廖邹熊金陆郝孔白崔康毛邱秦江史顾侯邵孟龙万段雷钱汤尹黎易常武乔贺赖龚文柳仇葛朴缪覃";
+    let len = word.tokens.len();
+    let tagged = word.pos == "nr";
+    if !tagged && (word.pos != "x" || jieba.has_word(&word.surface)) || word.tokens[0].is_locked_phrase() {
+        return;
+    }
+    let first = word.tokens[0].ch;
+    // Of the characters below only these hardly ever begin an unknown word that is no name (`查无此人`).
+    if tagged || "曾葛仇朴缪覃".contains(first) {
+        if let Some(py) = surname_reading(first) {
+            set_pinyin(&mut word.tokens[0], py);
+        }
+    }
+    if !(2..=3).contains(&len) || !SURNAMES.contains(first) {
+        return;
+    }
+    for (at, tok) in word.tokens.iter_mut().enumerate().skip(1) {
+        let py = match tok.ch {
+            '少' if len == 3 && at == 1 => "shao4",
+            '冠' if len == 3 => "guan4",
+            '子' if len == 3 && (at == 1 || tagged) => "zi3",
+            '覃' => "tan2",
+            '曾' => "zeng1",
+            _ => continue,
+        };
+        if !tok.is_locked_phrase() {
+            set_pinyin(tok, py);
+        }
+    }
+}
+
+/// `为` before a noun phrase: a preposition when that phrase leads up to a verb (`为她做饭`) and a verb of its own
+/// when nothing follows (`为一座城市`) or when it completes another verb (`提升为少校`).
+fn wei_is_preposition(before: Option<&(String, String)>, after: &[(String, String)]) -> bool {
+    /// Verbs that a phrase with `为` may follow. After any other verb `为` is its complement (`提升为`).
+    const BEFORE_PREPOSITION: &str = "愿意 决定 开始 继续 努力 能 能够 会 要 想 可以 可 应该 必须 打算 准备 来 去 负责 专门 \
+        致力 致力于 希望 在 有 请 让 使 需要 不能 不会 不要 敢 肯 得 乐意 喜欢 忙 忙着 用来 用于 没有 值得 不惜 试图 持续 坚持 争取 \
+        愿 计划 拟 旨在 特地 特意 同意 拒绝 承诺 答应 感谢 设法 帮忙 不愿 甘愿 值 曾 忙于 赶来 有望 联手 联合 携手 共同 一起";
+    /// What `为` says something about: `原因为…`, `最低为…`.
+    const NAMES_A_VALUE: &str = "分别 均 各 多 即 皆 亦 应 则 最低 最高 最大 最小 最多 最少 主要 仅 约 原因 幅度 目的 目标 业务 现金流 \
+        资产 净资产 时间 地点 价格 名称 对象 内容 主题 方式 温度 面积 人口 长度 高度 宽度 全长 前身 全称 简称 期限 比例 标准 单位 \
+        总部 颜色 特点 特征 性质 结果 身份 职业 图片 图 字 号 名 本名 原名 别名 首都 代表 作者 人数 总数 数量 重量 顺序 处 所在地 收入 平均价格";
+    /// Done for somebody, also inside a modifier: `为他做的事`.
+    const FOR_SOMEBODY: &str = "做 做出 作出 作 提供 带来 贡献 准备 设计 制作 服务 写 打造 建造 创造 赢得 争取 迎来 庆生 效力 买 送 加油 \
+        付出 牺牲 担忧 担心 感到 骄傲 高兴 辩护 代言 配音 拍摄 定制 举办 解决 筹集 奠定 树立 争光 注入 增添 带 带去 埋单 买单 操心 祈祷 \
+        欢呼 鼓掌 喝彩 伴奏 治病 看病 治疗 奋斗 保驾护航 送行 把关 着想 考虑 浪费 贡献力量 保留 开辟 指明 获得 送上 奉上 祈福 送去 保驾 说话 撑腰";
+    /// The last character of a verb that takes `为` as its complement, when the segmenter glued it to more.
+    const TAKES_WEI: &str = "设定改变列称判分划标译选评封换缩减扩增视作转成名";
+    let is_verb = |w: &(String, String)| matches!(w.1.as_str(), "v" | "vd" | "vg" | "vq");
+    let Some(first) = after.first() else { return false };
+    if let Some(before) = before {
+        if before.0 == "是" {
+            return true;
+        }
+        if listed(NAMES_A_VALUE, &before.0)
+            || (before.1 == "x" || is_verb(before)) && before.0.ends_with(|c| TAKES_WEI.contains(c))
+        {
+            return false;
+        }
+    }
+    let for_somebody = after.iter().skip(1).take(8).any(|w| listed(FOR_SOMEBODY, &w.0));
+    if !for_somebody && before.is_some_and(|w| is_verb(w) && !listed(BEFORE_PREPOSITION, &w.0)) {
+        return false;
+    }
+    if first.0 == "负" {
+        return false;
+    }
+    // `为之奋斗` does it for something, `为之动容` is moved by it.
+    if first.0 == "之" {
+        const FOR_IT: &str = "奋斗 努力 坚持 付出 献身 牺牲 骄傲 自豪 服务 效力 拼搏 战斗 奔走 准备";
+        return after.iter().skip(1).any(|w| listed(FOR_IT, &w.0));
+    }
+    if after.iter().any(|w| w.0.starts_with('而')) || for_somebody {
+        return true;
+    }
+    if first.0 == "其" && after.iter().any(is_verb) {
+        return true;
+    }
+    // `为|我织|了` glues the verb to the pronoun.
+    let glued = first.1 == "x"
+        && first.0.starts_with(['我', '你', '您', '他', '她', '它', '谁'])
+        && first.0.trim_end_matches('们').chars().count() > 1;
+    let person = matches!(
+        first.0.trim_end_matches('们'),
+        "我" | "你" | "您" | "他" | "她" | "它" | "咱" | "谁" | "自己" | "大家" | "别人"
+    );
+    if glued || person && after.len() > 1 && !matches!(after[1].0.as_str(), "的" | "之" | "所") {
+        return true;
+    }
+    let first_is_verb = is_verb(first) || matches!(first.1.as_str(), "d" | "ad") && after.get(1).is_some_and(is_verb);
+    let for_someone = before.is_some_and(|w| matches!(w.1.as_str(), "r" | "nr"));
+    if for_someone && after.len() > 1 && after.last().is_some_and(|w| w.1 == "vn") {
+        return true;
+    }
+    if after.len() == 1 && !first_is_verb {
+        return false;
+    }
+    // `为纪念这一盛会` at the start of a clause
+    if before.is_none() && first.1 == "vn" && after.len() > 2 {
+        return true;
+    }
+    // `为庆祝国庆` states a purpose.
+    if first_is_verb && after.len() > 1 && (before.is_none() || !after.iter().any(|w| w.0 == "的" || w.0 == "之")) {
+        return true;
+    }
+    after.iter().enumerate().skip(1).any(|(k, w)| {
+        // A verb inside a modifier (`两军交战的地方`) does not count.
+        is_verb(w) && !after[k + 1..].iter().take(4).any(|x| x.0 == "的" || x.0 == "之")
+    })
+}
+
 /// Pure Mandarin grammar / POS disambiguation rules for common polyphones and structural particles.
-fn apply_pos_polyphone_rules(words: &mut [WordUnit]) {
+fn apply_pos_polyphone_rules(words: &mut [WordUnit], jieba: &Jieba) {
     let n = words.len();
     let meta: Vec<(String, String)> = words
         .iter()
@@ -421,13 +1087,35 @@ fn apply_pos_polyphone_rules(words: &mut [WordUnit]) {
             if tok.is_locked_phrase() {
                 continue;
             }
+            if pos == "nr" {
+                if let Some(py) = surname_reading(tok.ch) {
+                    set_pinyin(tok, py);
+                    continue;
+                }
+            }
             match tok.ch {
                 '地' => {
-                    if pos == "uv"
-                        || (matches!(prev_pos, "a" | "ad" | "d" | "z" | "i" | "b")
-                            && matches!(next_pos, "v" | "vn" | "vg" | "a" | "d" | "p"))
+                    // `宁波等地亦有`, `交战地在长江` have the noun, which the tagger also marks `uv`.
+                    let is_noun = matches!(prev_pos, "ns" | "nt" | "u")
+                        || next_surface.is_empty() && !ends_adverb(&meta[..i])
+                        || next_surface == "在" && !matches!(prev_pos, "a" | "ad" | "d" | "z" | "i" | "l")
+                        || matches!(next_surface, "亦" | "有" | "为" | "是" | "也" | "的" | "和" | "与" | "及" | "之")
+                        || next_surface.starts_with("铁路")
+                        || matches!(next_surface, "王" | "块" | "价" | "市" | "陷" | "段" | "皮" | "形" | "质" | "貌" | "主" | "产" | "基")
+                        || prev_surface.ends_with(['此', '价'])
+                        || prev_surface.chars().count() == 1 && "拿买卖置征占圈贴供批租种扫拖落就绝空".contains(prev_surface);
+                    // `苦哈哈地`
+                    let tail: Vec<char> = prev_surface.chars().rev().take(2).collect();
+                    let doubled = tail.len() == 2 && tail[0] == tail[1] && prev_surface.chars().count() > 2;
+                    if doubled || pos == "uv" && !is_noun
+                        || (matches!(prev_pos, "a" | "ad" | "d" | "z" | "i" | "l" | "b")
+                            && matches!(next_pos, "v" | "vn" | "vg" | "a" | "d" | "p")
+                            && !is_noun)
+                        || next_surface.is_empty() && ends_adverb(&meta[..i])
                     {
                         set_pinyin(tok, "de5");
+                    } else if next_surface.is_empty() {
+                        set_pinyin(tok, "di4");
                     }
                 }
                 '得' => {
@@ -485,8 +1173,25 @@ fn apply_pos_polyphone_rules(words: &mut [WordUnit]) {
                             || next_surface.starts_with("马上")
                             || next_surface.starts_with("快点")
                             || next_surface.starts_with("早点");
-                    if is_modal_context {
+                    let after_subject = i == 0
+                        || matches!(prev_pos, "r" | "t")
+                        || (matches!(prev_pos, "nr" | "nrt") && matches!(next_pos, "v" | "p"))
+                        || matches!(
+                            prev_surface,
+                            "还" | "也" | "就" | "都" | "只" | "总" | "又" | "可" | "必" | "非" | "那就" | "真的" | "必须" | "势必" | "依旧"
+                                | "仍" | "仍然" | "至少" | "不过" | "迟早" | "早晚" | "起码" | "还是" | "恐怕" | "肯定" | "一定" | "最好" | "自然" | "怎么也"
+                        );
+                    let must = after_subject
+                        && matches!(next_pos, "v" | "p" | "vn" | "vd" | "vq" | "d" | "l" | "r")
+                        && !matches!(next_surface, "很" | "太" | "更" | "最" | "真" | "非常" | "多" | "不");
+                    if is_modal_context || must {
                         set_pinyin(tok, "dei3");
+                    } else if matches!(prev_surface, "再" | "又" | "各" | "共" | "曾" | "已" | "仅" | "独" | "先" | "连" | "终") && matches!(next_pos, "m" | "n")
+                        || prev_pos == "n" && next_pos == "n" && prev_surface.chars().count() > 1
+                        || (prev_surface.chars().count() == 1 && is_getting(prev_surface, next_surface))
+                    {
+                        // `再得一分`, `女方得零头`, `购 | 得`: to get
+                        set_pinyin(tok, "de2");
                     } else if next_surface == "了" {
                         // `V + 得 + 了` potential complement (`跑得了`, `吃得了`, `忘得了`) keeps `de5`;
                         // otherwise `得了` (`得了脑瘤`, `得了冠军`, `得了感冒`) is verb `de2` + `le5`.
@@ -507,7 +1212,25 @@ fn apply_pos_polyphone_rules(words: &mut [WordUnit]) {
                     }
                 }
                 '过' => {
-                    if matches!(pos, "ug" | "u" | "ul")
+                    // `过了一年`, `回去过春节`: the verb itself, not the ending of another verb.
+                    let is_verb = !matches!(prev_pos, "v" | "vn" | "vg" | "a" | "ad" | "vq" | "l" | "i")
+                        && (i == 0 || matches!(prev_pos, "d" | "t" | "r" | "p" | "c" | "ns" | "nz"))
+                        || matches!(
+                            next_surface,
+                            "春节" | "新年" | "年" | "夜" | "生日" | "节" | "马路" | "日子" | "圣诞节" | "圣诞" | "中秋" | "周末" | "头"
+                        );
+                    // `逃过追杀`, `快过预期`, `产量过一万`: past something, not in the past.
+                    let beyond = prev_surface.chars().count() == 1 && "逃躲闯熬挺瞒骗错快多大小高强胜赛冲穿越跨掠绕闪翻渡涉驶飘走缓辗碾".contains(prev_surface)
+                        || (prev_pos == "n"
+                            && next_pos == "m"
+                            && meta[i + 1..].iter().take(2).any(|w| w.1 == "m" && w.0.contains(['百', '千', '万', '亿', '半'])))
+                        // `在河边上过一个黄昏`
+                        || (matches!(prev_surface, "上" | "里" | "中" | "边" | "下") && i > 1 && matches!(meta[i - 2].1.as_str(), "s" | "ns" | "f"))
+                        // `贵过面包`
+                        || (prev_pos == "a" && matches!(next_pos, "n" | "r"));
+                    if is_verb || beyond {
+                        set_pinyin(tok, "guo4");
+                    } else if matches!(pos, "ug" | "u" | "ul")
                         || (matches!(prev_pos, "v" | "vn" | "vg" | "a")
                             && !matches!(next_surface, "去" | "来" | "年" | "程" | "度" | "分" | "头" | "关" | "节" | "渡" | "滤"))
                     {
@@ -547,10 +1270,10 @@ fn apply_pos_polyphone_rules(words: &mut [WordUnit]) {
                             matches!(s, "称" | "称呼" | "视" | "奉" | "尊" | "誉" | "封" | "以")
                                 || s.ends_with('称')
                         });
-                    if next_surface == "之" || is_cheng_x_wei || matches!(pos, "v" | "vn") {
+                    if is_cheng_x_wei || matches!(pos, "v" | "vn") {
                         set_pinyin(tok, "wei2");
                     } else if pos == "p" {
-                        set_pinyin(tok, "wei4");
+                        set_pinyin(tok, if wei_is_preposition(i.checked_sub(1).map(|k| &meta[k]), &meta[i + 1..]) { "wei4" } else { "wei2" });
                     }
                 }
                 '只' => {
@@ -626,13 +1349,6 @@ fn apply_pos_polyphone_rules(words: &mut [WordUnit]) {
                 '间' => {
                     if pos == "q" || pos == "f" {
                         set_pinyin(tok, "jian1");
-                    }
-                }
-                '空' => {
-                    if matches!(prev_surface, "有" | "没" | "抽" | "腾" | "留")
-                        && matches!(next_surface, "" | "儿" | "去" | "来" | "吗" | "呢" | "了")
-                    {
-                        set_pinyin(tok, "kong4");
                     }
                 }
                 '背' => {
@@ -745,48 +1461,10 @@ fn apply_pos_polyphone_rules(words: &mut [WordUnit]) {
                         set_pinyin(tok, "juan4");
                     }
                 }
-                // Mandarin surname (百家姓) readings when tagged as person name (`nr`).
-                '单' if pos == "nr" => set_pinyin(tok, "shan4"),
-                '解' if pos == "nr" => set_pinyin(tok, "xie4"),
-                '仇' if pos == "nr" => set_pinyin(tok, "qiu2"),
-                '查' if pos == "nr" => set_pinyin(tok, "zha1"),
-                '区' if pos == "nr" => set_pinyin(tok, "ou1"),
-                '朴' if pos == "nr" => set_pinyin(tok, "piao2"),
-                '任' if pos == "nr" => set_pinyin(tok, "ren2"),
-                '盖' if pos == "nr" => set_pinyin(tok, "ge3"),
-                '纪' if pos == "nr" => set_pinyin(tok, "ji3"),
-                '宁' if pos == "nr" => set_pinyin(tok, "ning4"),
-                '缪' if pos == "nr" => set_pinyin(tok, "miao4"),
-                '肖' if pos == "nr" => set_pinyin(tok, "xiao1"),
-                '翟' if pos == "nr" => set_pinyin(tok, "zhai2"),
-                '覃' if pos == "nr" => set_pinyin(tok, "qin2"),
-                '隗' if pos == "nr" => set_pinyin(tok, "wei3"),
                 _ => {}
             }
         } else {
-            // Multi-char person-name (`nr`) initial surname reading (百家姓) when unlocked
-            if pos == "nr" && !words[i].tokens[0].is_locked_phrase() {
-                let first_tok = &mut words[i].tokens[0];
-                match first_tok.ch {
-                    '曾' => set_pinyin(first_tok, "zeng1"),
-                    '单' => set_pinyin(first_tok, "shan4"),
-                    '解' => set_pinyin(first_tok, "xie4"),
-                    '仇' => set_pinyin(first_tok, "qiu2"),
-                    '查' => set_pinyin(first_tok, "zha1"),
-                    '区' => set_pinyin(first_tok, "ou1"),
-                    '朴' => set_pinyin(first_tok, "piao2"),
-                    '任' => set_pinyin(first_tok, "ren2"),
-                    '盖' => set_pinyin(first_tok, "ge3"),
-                    '纪' => set_pinyin(first_tok, "ji3"),
-                    '宁' => set_pinyin(first_tok, "ning4"),
-                    '缪' => set_pinyin(first_tok, "miao4"),
-                    '肖' => set_pinyin(first_tok, "xiao1"),
-                    '翟' => set_pinyin(first_tok, "zhai2"),
-                    '覃' => set_pinyin(first_tok, "qin2"),
-                    '隗' => set_pinyin(first_tok, "wei3"),
-                    _ => {}
-                }
-            }
+            apply_name_readings(&mut words[i], jieba);
             // Multi-char words NOT fully covered by phrase lexicon: handle common suffix/prefix patterns
             // e.g. `一行` followed by `人` vs `字` when jieba glued `一行` together
             if words[i].surface == "一行" {
@@ -837,15 +1515,12 @@ fn apply_pos_polyphone_rules(words: &mut [WordUnit]) {
                         }
                     }
                     '过' => {
-                        // Verb + aspectual `过` glued by jieba (e.g. `去过`, `看过`, `吃过`, `说过`, `来过`, `见过`, `走过`, `做过`, `听过`, `学过`)
-                        // Exclude lexical compounds (`经过`, `超过`, `通过`, `不过`, `错过`, `度过`, `渡过`, `难过`, `好过`, `罪过`, `改过`, `功过`, `有过`, `略过`, `跳过`, `闪过`, `掠过`, `绕过`, `穿过`, `越过`, `跨过`, `迈过`, `漫过`, `胜过`, `莫过`, `再过`, `刚过`, `年过`)
-                        let first_ch = words[i].tokens[0].ch;
-                        if wlen == 2
-                            && matches!(pos, "v" | "d")
-                            && matches!(
-                                first_ch,
-                                '去' | '来' | '看' | '听' | '说' | '吃' | '喝' | '做' | '见' | '学' | '写' | '读' | '玩' | '住' | '用' | '买' | '卖' | '问' | '讲' | '唱' | '跳' | '画' | '洗' | '穿' | '戴' | '坐' | '站' | '睡' | '哭' | '笑' | '爱' | '恨' | '想' | '找' | '拿' | '送' | '借' | '帮' | '教' | '练' | '考' | '试' | '打' | '踢' | '游' | '跑' | '飞' | '开' | '关' | '修' | '种' | '养' | '拍' | '录' | '演'
-                            )
+                        // Verb + aspectual `过` glued by jieba (`去过`, `读过`), not a compound of its own (`经过`, `穿过`).
+                        let verb = words[i].tokens[wlen - 2].ch;
+                        if (wlen == 2 || !jieba.has_word(&words[i].surface))
+                            && !matches!(pos, "n" | "nr" | "ns" | "t" | "f")
+                            && !"经超通透不错度渡难好罪改功略跳闪掠绕穿越跨迈漫胜莫再刚年放路翻挤流划横转掉递接逃躲赛熬挨挺混滤传抹擦伸爬滑扫飘拂驶涉游淌太又已便就先也还只都我你他她它人而日议记大小过逾闯骗瞒避让挡高盖压后地冲走缓回辗碾侧扭贵低长短重轻厚远早晚"
+                                .contains(verb)
                         {
                             set_pinyin(&mut words[i].tokens[wlen - 1], "guo5");
                         }
@@ -891,6 +1566,49 @@ fn apply_pos_polyphone_rules(words: &mut [WordUnit]) {
                     }
                     _ => {}
                 }
+            }
+            // `害羞 | 地笑`: the segmenter glued the particle to the verb after an adverbial.
+            if words[i].tokens[0].ch == '地'
+                && !words[i].tokens[0].is_locked_phrase()
+                && (!jieba.has_word(&words[i].surface) || matches!(words[i].surface.as_str(), "地被" | "地走了"))
+                && (matches!(prev_pos, "a" | "ad" | "d" | "z" | "i" | "l" | "b" | "t")
+                    || (matches!(prev_pos, "n" | "v")
+                        && prev_surface.chars().count() > 1
+                        && "去来想看说做请问笑走跑吃喝玩读写听买打站坐睡哭爱等找拿放聊用冲给帮把向对为被在跟和从".contains(words[i].tokens[1].ch)))
+            {
+                set_pinyin(&mut words[i].tokens[0], "de5");
+            }
+            // `能为 | 本地`, `地为 | 大众`
+            if pos == "x" && words[i].tokens[wlen - 1].ch == '为' && !words[i].tokens[wlen - 1].is_locked_phrase() {
+                let stem = words[i].surface.trim_end_matches('为').to_string();
+                let to_verb = wei_is_preposition(Some(&(stem, "x".to_string())), &meta[i + 1..]);
+                set_pinyin(&mut words[i].tokens[wlen - 1], if to_verb { "wei4" } else { "wei2" });
+            }
+            // `为博 | 汉南先生`
+            if pos == "x" && words[i].tokens[0].ch == '为' && !words[i].tokens[0].is_locked_phrase() {
+                let mut after = vec![(words[i].surface.trim_start_matches('为').to_string(), "x".to_string())];
+                after.extend_from_slice(&meta[i + 1..]);
+                let to_verb = wei_is_preposition(i.checked_sub(1).map(|k| &meta[k]), &after);
+                set_pinyin(&mut words[i].tokens[0], if to_verb { "wei4" } else { "wei2" });
+            }
+            // `打得 | 很好`, `我得 | 走了` glued by the segmenter
+            if words[i].tokens[wlen - 1].ch == '得'
+                && !words[i].tokens[wlen - 1].is_locked_phrase()
+                && !matches!(pos, "nr" | "nrt" | "ns" | "nz" | "nt")
+                && !next_surface.is_empty()
+            {
+                let before = words[i].tokens[wlen - 2].ch;
+                let reading = if "我你他她它们谁还也就都只总必".contains(before) {
+                    if matches!(next_pos, "v" | "p" | "vn" | "d" | "l") { "dei3" } else { "de2" }
+                } else if "不可所难自已曾应尽习录".contains(before) || is_getting(&before.to_string(), next_surface)
+                    || next_pos == "uj"
+                    || (next_pos == "m" && !next_surface.starts_with(['多', '一', '十']))
+                {
+                    "de2"
+                } else {
+                    "de5"
+                };
+                set_pinyin(&mut words[i].tokens[wlen - 1], reading);
             }
             // Also check `卷` followed by numeral inside a multi-char word (e.g. `卷一`, `卷四`)
             if words[i].tokens[0].ch == '卷' && !words[i].tokens[0].is_locked_phrase() {
@@ -960,6 +1678,7 @@ pub fn g2p_spans(spans: &[NormSpan], jieba: &Jieba, lexicon: &Lexicon) -> Vec<Cl
                         no_sandhi: true,
                         is_erhua: false,
                         source: ResolutionSource::FixedSpan,
+                        settled: false,
                         char_pos: char_cursor,
                         span: Some(*span),
                     })
@@ -997,6 +1716,7 @@ pub fn g2p_spans(spans: &[NormSpan], jieba: &Jieba, lexicon: &Lexicon) -> Vec<Cl
                         no_sandhi: *no_sandhi,
                         is_erhua: false,
                         source: ResolutionSource::FixedSpan,
+                        settled: false,
                         char_pos: char_cursor,
                         span: Some(*span),
                     });
@@ -1030,6 +1750,7 @@ pub fn g2p_spans(spans: &[NormSpan], jieba: &Jieba, lexicon: &Lexicon) -> Vec<Cl
                                 no_sandhi: false,
                                 is_erhua: false,
                                 source: ResolutionSource::SingleCharFallback,
+                                settled: false,
                                 char_pos: char_cursor,
                                 span: tok_span,
                             });
@@ -1086,6 +1807,7 @@ pub fn predict_char_cpp(
                     no_sandhi: false,
                     is_erhua: false,
                     source: ResolutionSource::SingleCharFallback,
+                    settled: false,
                     char_pos: cur_char,
                     span: None,
                 });
@@ -1116,6 +1838,7 @@ pub fn predict_char_cpp(
                                 no_sandhi: false,
                                 is_erhua: false,
                                 source: ResolutionSource::SingleCharFallback,
+                                settled: false,
                                 char_pos: cur_char,
                                 span: None,
                             }],

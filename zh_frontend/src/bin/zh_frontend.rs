@@ -2,13 +2,50 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::hint::black_box;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
+#[cfg(feature = "neural-yomi")]
+use std::path::Path;
 use std::time::Instant;
 
 use serde::Serialize;
 use serde_json::Value;
 
+#[cfg(feature = "neural-yomi")]
+use zh_frontend::MiliYomiZh;
 use zh_frontend::ZhFrontend;
 
+#[cfg(feature = "neural-yomi")]
+fn run_batch_jsonl(fe: &ZhFrontend, yomi: Option<&MiliYomiZh>) -> io::Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+
+    for line_res in stdin.lock().lines() {
+        let line = line_res?;
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        let text = if trimmed.starts_with('{') {
+            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+                map.get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| trimmed.to_string())
+            } else {
+                trimmed.to_string()
+            }
+        } else {
+            trimmed.to_string()
+        };
+
+        let result = match yomi {
+            Some(m) => fe.to_zh_l1_with_neural(&text, m),
+            None => fe.frontend(&text),
+        };
+        serde_json::to_writer(&mut out, &result)?;
+        out.write_all(b"\n")?;
+    }
+    out.flush()
+}
+
+#[cfg(not(feature = "neural-yomi"))]
 fn run_batch_jsonl(fe: &ZhFrontend) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -281,19 +318,212 @@ fn run_bench(
     Ok(())
 }
 
+#[cfg(feature = "neural-yomi")]
+#[derive(Serialize)]
+struct YomiEvalReport {
+    total: usize,
+    standalone_correct: usize,
+    standalone_acc_pct: f64,
+    live_correct: usize,
+    live_acc_pct: f64,
+    rule_correct: usize,
+    rule_acc_pct: f64,
+    by_category: std::collections::BTreeMap<String, [usize; 4]>,
+    standalone_preds: Vec<String>,
+    live_preds: Vec<String>,
+    errors_live: Vec<(String, usize, char, String, String, String)>,
+}
+
+#[cfg(feature = "neural-yomi")]
+fn run_yomi_eval(fe: &ZhFrontend, yomi: &MiliYomiZh, jsonl_path: &str) -> io::Result<()> {
+    let reader = BufReader::new(File::open(jsonl_path)?);
+    let mut total = 0usize;
+    let mut sa_ok = 0usize;
+    let mut live_ok = 0usize;
+    let mut rule_ok = 0usize;
+    let mut by_cat: std::collections::BTreeMap<String, [usize; 4]> =
+        std::collections::BTreeMap::new();
+    let mut sa_preds = Vec::new();
+    let mut live_preds = Vec::new();
+    let mut errors_live = Vec::new();
+
+    for line_res in reader.lines() {
+        let line = line_res?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let val: Value = serde_json::from_str(&line)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let text = val["text"].as_str().unwrap_or("");
+        let cat = val
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("all")
+            .to_string();
+        let Some(polys) = val.get("polyphones").and_then(|v| v.as_array()) else {
+            continue;
+        };
+
+        let (pred, confs) = yomi.predict_with_conf(text);
+        let live_out = fe.predict_sentence_pre_sandhi_from_pred(text, &pred, &confs);
+        let chars: Vec<char> = text.chars().collect();
+
+        for entry in polys {
+            let pos = entry[0].as_u64().unwrap() as usize;
+            let ch = entry[1].as_str().unwrap().chars().next().unwrap();
+            let gold = entry[2].as_str().unwrap();
+            if chars.get(pos) != Some(&ch) {
+                continue;
+            }
+            let norm_gold = gold.replace("u:", "v");
+            let rule_py = fe.predict_char_pinyin_cpp(text, pos).replace("u:", "v");
+            let sa_py = pred
+                .pinyin
+                .get(pos)
+                .and_then(|o| o.as_deref())
+                .map(|s| s.replace("u:", "v"))
+                .unwrap_or_else(|| rule_py.clone());
+            let live_py = live_out
+                .get(pos)
+                .cloned()
+                .unwrap_or_else(|| rule_py.clone())
+                .replace("u:", "v");
+
+            total += 1;
+            let e = by_cat.entry(cat.clone()).or_insert([0, 0, 0, 0]);
+            e[0] += 1;
+            if sa_py == norm_gold {
+                sa_ok += 1;
+                e[1] += 1;
+            }
+            if live_py == norm_gold {
+                live_ok += 1;
+                e[2] += 1;
+            } else if errors_live.len() < 40 {
+                errors_live.push((
+                    text.to_string(),
+                    pos,
+                    ch,
+                    norm_gold.clone(),
+                    sa_py.clone(),
+                    live_py.clone(),
+                ));
+            }
+            if rule_py == norm_gold {
+                rule_ok += 1;
+                e[3] += 1;
+            }
+            sa_preds.push(sa_py);
+            live_preds.push(live_py);
+        }
+    }
+
+    let pct = |c: usize| if total > 0 { c as f64 * 100.0 / total as f64 } else { 0.0 };
+    let report = YomiEvalReport {
+        total,
+        standalone_correct: sa_ok,
+        standalone_acc_pct: pct(sa_ok),
+        live_correct: live_ok,
+        live_acc_pct: pct(live_ok),
+        rule_correct: rule_ok,
+        rule_acc_pct: pct(rule_ok),
+        by_category: by_cat,
+        standalone_preds: sa_preds,
+        live_preds,
+        errors_live,
+    };
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
+    let raw_args: Vec<String> = std::env::args().collect();
+    let mut yomi_gguf: Option<String> = None;
+    let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut idx = 0;
+    while idx < raw_args.len() {
+        if idx > 0 && raw_args[idx] == "--yomi-gguf" {
+            if idx + 1 >= raw_args.len() {
+                eprintln!("--yomi-gguf requires <path>");
+                std::process::exit(2);
+            }
+            yomi_gguf = Some(raw_args[idx + 1].clone());
+            idx += 2;
+        } else {
+            args.push(raw_args[idx].clone());
+            idx += 1;
+        }
+    }
+
     if args.len() < 2 {
         eprintln!(
-            "Usage:\n  zh-frontend --batch-jsonl\n  zh-frontend --cpp-eval <test.sent> <test.lb> [--top-errors N]\n  zh-frontend --bench <text_file> [--warmup N] [--iters N] [--runs N]"
+            "Usage:\n  zh-frontend [--yomi-gguf <model.gguf>] --batch-jsonl\n  zh-frontend [--yomi-gguf <model.gguf>] --text <text>\n  zh-frontend --cpp-eval <test.sent> <test.lb> [--top-errors N]\n  zh-frontend --bench <text_file> [--warmup N] [--iters N] [--runs N]"
         );
         std::process::exit(2);
     }
 
+    #[cfg(not(feature = "neural-yomi"))]
+    if yomi_gguf.is_some() {
+        eprintln!("--yomi-gguf requires building zh-frontend with --features neural-yomi");
+        std::process::exit(2);
+    }
+
+    #[cfg(feature = "neural-yomi")]
+    let yomi_model = match yomi_gguf.as_deref() {
+        Some(p) => Some(MiliYomiZh::from_file(Path::new(p)).unwrap_or_else(|e| {
+            eprintln!("Failed to load --yomi-gguf {p}: {e}");
+            std::process::exit(2);
+        })),
+        None => None,
+    };
+
     match args[1].as_str() {
         "--batch-jsonl" => {
             let fe = ZhFrontend::new();
-            run_batch_jsonl(&fe)
+            #[cfg(feature = "neural-yomi")]
+            {
+                run_batch_jsonl(&fe, yomi_model.as_ref())
+            }
+            #[cfg(not(feature = "neural-yomi"))]
+            {
+                run_batch_jsonl(&fe)
+            }
+        }
+        "--text" => {
+            if args.len() < 3 {
+                eprintln!("--text requires <text>");
+                std::process::exit(2);
+            }
+            let fe = ZhFrontend::new();
+            #[cfg(feature = "neural-yomi")]
+            let result = match yomi_model.as_ref() {
+                Some(m) => fe.to_zh_l1_with_neural(&args[2], m),
+                None => fe.frontend(&args[2]),
+            };
+            #[cfg(not(feature = "neural-yomi"))]
+            let result = fe.frontend(&args[2]);
+            println!("{}", serde_json::to_string(&result)?);
+            Ok(())
+        }
+        "--yomi-eval" => {
+            if args.len() < 3 {
+                eprintln!("--yomi-eval requires <jsonl_path> and --yomi-gguf <model.gguf>");
+                std::process::exit(2);
+            }
+            #[cfg(feature = "neural-yomi")]
+            {
+                let Some(m) = yomi_model.as_ref() else {
+                    eprintln!("--yomi-eval requires --yomi-gguf <model.gguf>");
+                    std::process::exit(2);
+                };
+                let fe = ZhFrontend::new();
+                run_yomi_eval(&fe, m, &args[2])
+            }
+            #[cfg(not(feature = "neural-yomi"))]
+            {
+                eprintln!("--yomi-eval requires building with --features neural-yomi");
+                std::process::exit(2);
+            }
         }
         "--cpp-eval" => {
             if args.len() < 4 {
