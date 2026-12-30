@@ -4,6 +4,7 @@ Uses layout-compatible checkpoint metadata (model='chibi-tts', format=1) so expo
 unmodified in chibi-runtime, with Mandarin zh-l1-1 input, power-of-2 vocoder FFT invariants
 enforced at construction, and harmonic_limit=0.47 (11.28 kHz at 24 kHz).
 """
+import math
 from dataclasses import asdict, dataclass, fields
 import hashlib
 import json
@@ -22,6 +23,45 @@ IDENTITY = ("name", "version", "license", "source", "data")
 
 def _is_power_of_two(n: int) -> bool:
     return n > 0 and (n & (n - 1)) == 0
+
+
+def _validate_optional_profile(
+    hz: tuple[float, ...],
+    vals: tuple[float, ...],
+    hz_name: str,
+    val_name: str,
+    *,
+    require_non_negative: bool,
+    max_abs_val: float | None = None,
+) -> None:
+    if not hz and not vals:
+        return
+    if not hz or not vals:
+        raise ValueError(f"{hz_name} and {val_name} must be provided together")
+    if len(hz) < 2:
+        raise ValueError(f"{hz_name} needs at least 2 knots, got {len(hz)}")
+    if len(hz) != len(vals):
+        raise ValueError(f"{hz_name} has {len(hz)} knots but {val_name} has {len(vals)}")
+    for i, f in enumerate(hz):
+        if not math.isfinite(f) or f < 0.0:
+            raise ValueError(f"{hz_name}[{i}] must be finite and >= 0, got {f}")
+        if i > 0 and f <= hz[i - 1]:
+            raise ValueError(f"{hz_name} must be strictly increasing at index {i}: {f} <= {hz[i - 1]}")
+    for i, v in enumerate(vals):
+        if not math.isfinite(v):
+            raise ValueError(f"{val_name}[{i}] must be finite, got {v}")
+        if require_non_negative and v < 0.0:
+            raise ValueError(f"{val_name}[{i}] must be >= 0, got {v}")
+        if max_abs_val is not None and abs(v) > max_abs_val:
+            raise ValueError(f"{val_name}[{i}] magnitude {v} exceeds +/-{max_abs_val}")
+
+
+OPTIONAL_PROFILE_FIELDS = (
+    "phase_noise_profile_hz",
+    "phase_noise_profile_val",
+    "ola_gain_profile_hz",
+    "ola_gain_profile_db",
+)
 
 
 @dataclass(frozen=True)
@@ -57,6 +97,10 @@ class Config:
     phase_noise_start: float = 500.0
     phase_noise_full: float = 2000.0
     phase_noise_smooth: int = 2
+    phase_noise_profile_hz: tuple[float, ...] = ()
+    phase_noise_profile_val: tuple[float, ...] = ()
+    ola_gain_profile_hz: tuple[float, ...] = ()
+    ola_gain_profile_db: tuple[float, ...] = ()
     max_tokens: int = 512
     max_frames: int = 3000
     mel_mean: float = -5.0
@@ -72,6 +116,8 @@ class Config:
             "phase_noise",
             tuple(float(v) for v in self.phase_noise) or (0.0,) * len(self.voices),
         )
+        for field_name in OPTIONAL_PROFILE_FIELDS:
+            object.__setattr__(self, field_name, tuple(float(v) for v in getattr(self, field_name)))
         if not self.voices or len(set(self.voices)) != len(self.voices):
             raise ValueError("voice names must be unique and there must be at least one")
         if self.channels % self.heads or (self.channels // self.heads) % 2:
@@ -93,15 +139,38 @@ class Config:
             raise ValueError("phase_noise needs one non-negative value per voice")
         if not 0 <= self.phase_noise_start < self.phase_noise_full or self.phase_noise_smooth < 0:
             raise ValueError("phase noise needs 0 <= start < full and a non-negative smoothing")
+        _validate_optional_profile(
+            self.phase_noise_profile_hz,
+            self.phase_noise_profile_val,
+            "phase_noise_profile_hz",
+            "phase_noise_profile_val",
+            require_non_negative=True,
+        )
+        _validate_optional_profile(
+            self.ola_gain_profile_hz,
+            self.ola_gain_profile_db,
+            "ola_gain_profile_hz",
+            "ola_gain_profile_db",
+            require_non_negative=False,
+            max_abs_val=60.0,
+        )
 
     def to_dict(self):
         value = asdict(self)
-        return {**value, "voices": list(self.voices), "phase_noise": list(self.phase_noise)}
+        out = {**value, "voices": list(self.voices), "phase_noise": list(self.phase_noise)}
+        for field_name in OPTIONAL_PROFILE_FIELDS:
+            vals = getattr(self, field_name)
+            if vals:
+                out[field_name] = list(vals)
+            else:
+                out.pop(field_name, None)
+        return out
 
     @classmethod
     def from_dict(cls, value):
         names = {f.name for f in fields(cls)}
-        missing, extra = names - set(value), set(value) - names
+        required = names - set(OPTIONAL_PROFILE_FIELDS)
+        missing, extra = required - set(value), set(value) - names
         if missing or extra:
             raise ValueError(f"configuration fields missing {sorted(missing)}, unknown {sorted(extra)}")
         return cls(**value)

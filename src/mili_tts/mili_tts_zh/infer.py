@@ -93,7 +93,73 @@ def phase_field(white, depth, config):
     return smoothed * depth.to(white.dtype)[:, None, None] * ramp
 
 
+def eval_phase_noise_curve(hz, val, bins, sample_rate, synth_fft, device=None, dtype=torch.float32):
+    """Evaluate piecewise-linear frequency-shaped phase-noise depth (radians) per STFT bin."""
+    df = float(sample_rate) / float(synth_fft)
+    last = len(hz) - 1
+    out = []
+    for k in range(bins):
+        f = k * df
+        if f <= hz[0]:
+            y = float(val[0])
+        elif f >= hz[last]:
+            y = float(val[last])
+        else:
+            lo = 0
+            while lo + 1 < last and hz[lo + 1] < f:
+                lo += 1
+            t = (f - hz[lo]) / (hz[lo + 1] - hz[lo])
+            y = float(val[lo]) + (float(val[lo + 1]) - float(val[lo])) * t
+        out.append(y)
+    return torch.tensor(out, device=device, dtype=dtype)
+
+
+def eval_ola_gain_curve_lin(hz, db, bins, sample_rate, synth_fft, device=None, dtype=torch.float32):
+    """Evaluate piecewise raised-cosine OLA gain profile (dB) per STFT bin and convert to linear amplitude."""
+    df = float(sample_rate) / float(synth_fft)
+    last = len(hz) - 1
+    out_db = []
+    for k in range(bins):
+        f = k * df
+        if f <= hz[0]:
+            g_db = float(db[0])
+        elif f >= hz[last]:
+            g_db = float(db[last])
+        else:
+            lo = 0
+            while lo + 1 < last and hz[lo + 1] < f:
+                lo += 1
+            t = (f - hz[lo]) / (hz[lo + 1] - hz[lo])
+            g_db = float(db[lo]) + (float(db[lo + 1]) - float(db[lo])) * 0.5 * (1.0 - math.cos(math.pi * t))
+        out_db.append(g_db)
+    return torch.pow(10.0, torch.tensor(out_db, device=device, dtype=dtype) / 20.0)
+
+
+def phase_field_with_curve(white, curve, config):
+    c = config
+    width = 2 * c.phase_noise_smooth + 1
+    kernel = torch.hann_window(width + 2, dtype=torch.float64)[1:-1]
+    kernel = (kernel / kernel.norm()).tolist()
+    steps = white.shape[1] - (width - 1)
+    smoothed = sum(weight * white[:, j : j + steps] for j, weight in enumerate(kernel))
+    return smoothed * curve.to(device=white.device, dtype=white.dtype)
+
+
 def harmonic_phase(config, voices, frame_lengths, frames, seed, phase_noise):
+    if config.phase_noise_profile_hz:
+        bins = config.synth_fft // 2 + 1
+        curve = eval_phase_noise_curve(
+            config.phase_noise_profile_hz,
+            config.phase_noise_profile_val,
+            bins,
+            config.sample_rate,
+            config.synth_fft,
+            device=voices.device,
+        )
+        if not bool((curve > 0).any()):
+            return None
+        white = phase_noise_white(frame_lengths, frames, config, seed).to(voices.device)
+        return phase_field_with_curve(white, curve, config)
     depth = torch.tensor(phase_noise, device=voices.device)[voices]
     if not bool((depth > 0).any()):
         return None
@@ -101,13 +167,28 @@ def harmonic_phase(config, voices, frame_lengths, frames, seed, phase_noise):
     return phase_field(white, depth, config)
 
 
-def vocode(model, acoustic, prosody, frame_lengths, pitch_shift, noise, phase):
+def harmonic_ola_gain(config, device):
+    if not config.ola_gain_profile_hz:
+        return None
+    bins = config.synth_fft // 2 + 1
+    return eval_ola_gain_curve_lin(
+        config.ola_gain_profile_hz,
+        config.ola_gain_profile_db,
+        bins,
+        config.sample_rate,
+        config.synth_fft,
+        device=device,
+    )
+
+
+def vocode(model, acoustic, prosody, frame_lengths, pitch_shift, noise, phase, harmonic_gain=None):
     return model.vocoder(
         acoustic,
         model.frequency(prosody[..., 0] + pitch_shift),
         frame_lengths,
         noise=noise.to(acoustic.device),
         harmonic_phase=phase,
+        harmonic_gain=harmonic_gain,
     )
 
 
@@ -165,7 +246,17 @@ def synthesize(
         seed,
         c.phase_noise if phase_noise is None else tuple(phase_noise),
     )
-    out["source_filter"] = vocode(model, out["acoustic"], out["prosody"], out["frame_lengths"], pitch_shift, out["noise"], out["phase"])
+    out["harmonic_gain"] = harmonic_ola_gain(c, out["acoustic"].device)
+    out["source_filter"] = vocode(
+        model,
+        out["acoustic"],
+        out["prosody"],
+        out["frame_lengths"],
+        pitch_shift,
+        out["noise"],
+        out["phase"],
+        harmonic_gain=out["harmonic_gain"],
+    )
     out["wave"] = fade_edges(model, out["source_filter"], ids, lengths, out["durations"], out["frame_lengths"])
     out["samples"] = out["frame_lengths"] * c.hop
     out["frame_mask"] = frame_mask

@@ -67,6 +67,12 @@ KEYS = {
     "max_tokens": "u32",
     "max_frames": "u32",
 }
+OPTIONAL_KEYS = {
+    "phase_noise_profile_hz": "[f32]",
+    "phase_noise_profile_val": "[f32]",
+    "ola_gain_profile_hz": "[f32]",
+    "ola_gain_profile_db": "[f32]",
+}
 INPUT_KEYS = {"layout": "str", "devoice": "str", "symbols": "[str]", "pitch_values": "u32"}
 TRAINING_ONLY = {
     "n_fft",
@@ -272,7 +278,7 @@ def convert_checkpoint(
     folder = Path(checkpoint_dir)
     out = Path(out_path)
     cfg, card = checkpoint.read(folder)
-    unsorted = set(cfg.to_dict()) - set(KEYS) - TRAINING_ONLY
+    unsorted = set(cfg.to_dict()) - set(KEYS) - set(OPTIONAL_KEYS) - TRAINING_ONLY
     if unsorted:
         raise ValueError(f"config.json has unhandled keys: {sorted(unsorted)}")
 
@@ -315,6 +321,10 @@ def convert_checkpoint(
         w.key(f"{ARCH}.input.{key}", kind, full_card["input"][key])
     for key, kind in KEYS.items():
         w.key(f"{ARCH}.{key}", kind, full_card[key])
+    for key, kind in OPTIONAL_KEYS.items():
+        vals = full_card.get(key)
+        if vals:
+            w.key(f"{ARCH}.{key}", kind, vals)
 
     q_count = 0
     f_count = 0

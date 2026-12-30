@@ -184,7 +184,7 @@ class SourceFilter(nn.Module):
     def _shape(source, response, fft, hop, window):
         return filtered(F.pad(source, (0, fft // 2)), response, fft, hop, window)[:, : source.shape[-1]]
 
-    def forward(self, hidden, f0, lengths, noise=None, phase=None, harmonic_phase=None):
+    def forward(self, hidden, f0, lengths, noise=None, phase=None, harmonic_phase=None, harmonic_gain=None):
         c = self.config
         frames = hidden.shape[1]
         samples = frames * c.hop
@@ -202,6 +202,8 @@ class SourceFilter(nn.Module):
             harmonic_response = cepstrum_response(causal, anti, c.synth_fft)
             if harmonic_phase is not None:
                 harmonic_response = harmonic_response * torch.polar(torch.ones_like(harmonic_phase), harmonic_phase.float())
+            if harmonic_gain is not None:
+                harmonic_response = harmonic_response * harmonic_gain.to(harmonic_response.real.dtype)
             n = self.noise(hidden)
             sub = self._subframes(frames, lengths, self.noise_steps)
             shape = self._take(n[..., : c.noise_cep], sub // self.noise_steps) * self.noise_lifter
