@@ -116,6 +116,55 @@ fn cat1_homographs_contextual() {
 }
 
 #[test]
+fn cat1_live_adverbial_and_verb_guards() {
+    let fe = EnFrontend::new();
+    let verb = vec!["L", "IH1", "V"];
+    let adv_adj = vec!["L", "AY1", "V"];
+
+    // Multi-occurrence sentences: 1st "live" is VERB (/lɪv/), 2nd "live" is adverbial (/laɪv/)
+    for sent in [
+        "I live in your browser, and you can hear me live.",
+        "I live in your browser, and now you can hear me live!",
+        "I live in your browser, so you can hear me live.",
+    ] {
+        assert_eq!(
+            all_word_arpa(&fe, sent, "live"),
+            vec![verb.clone(), adv_adj.clone()],
+            "failed on {sent:?}"
+        );
+    }
+
+    // Sibling adverbial / object-complement /laɪv/ patterns
+    for sent in [
+        "You can watch it live.",
+        "Try it live in your browser.",
+        "We broadcast the concert live from Tokyo.",
+        "She performed live on stage.",
+    ] {
+        assert_eq!(
+            word_arpa(&fe, sent, "live"),
+            adv_adj,
+            "expected /laɪv/ on {sent:?}"
+        );
+    }
+
+    // Anti-overfitting guard sentences: MUST stay VERB (/lɪv/)
+    for sent in [
+        "Let me live.",
+        "Help it live.",
+        "Watch them live their lives.",
+        "This is where people like me live.",
+        "They live on stage six months a year.",
+    ] {
+        assert_eq!(
+            word_arpa(&fe, sent, "live"),
+            verb,
+            "expected /lɪv/ on {sent:?}"
+        );
+    }
+}
+
+#[test]
 fn cat2_noun_verb_stress_shift() {
     let fe = EnFrontend::new();
 

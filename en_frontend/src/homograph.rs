@@ -48,6 +48,14 @@ impl<'a> WordContext<'a> {
         }
     }
 
+    fn prev3(&self) -> Option<&'a str> {
+        if self.prev_is_punct || self.idx < 3 {
+            None
+        } else {
+            self.words_lower.get(self.idx - 3).copied()
+        }
+    }
+
     fn next(&self) -> Option<&'a str> {
         if self.next_is_punct {
             None
@@ -381,9 +389,75 @@ fn disambiguate_lead(ctx: &WordContext<'_>) -> Option<Vec<Phone>> {
     parse_arpa_seq(VERB_FRONT)
 }
 
+fn is_adverbial_live_next(next: Option<&str>) -> bool {
+    match next {
+        None => true,
+        Some(n) => matches!(
+            n,
+            "in" | "on"
+                | "at"
+                | "from"
+                | "to"
+                | "via"
+                | "over"
+                | "through"
+                | "with"
+                | "without"
+                | "by"
+                | "for"
+                | "as"
+                | "during"
+                | "now"
+                | "today"
+                | "tonight"
+                | "tomorrow"
+                | "online"
+                | "right"
+                | "every"
+                | "and"
+                | "or"
+                | "but"
+                | "so"
+                | "while"
+                | "when"
+                | "where"
+                | "if"
+                | "because"
+                | "before"
+                | "after"
+                | "until"
+        ),
+    }
+}
+
 fn disambiguate_live(ctx: &WordContext<'_>) -> Option<Vec<Phone>> {
     const VERB: &str = "L IH1 V";
     const ADJ: &str = "L AY1 V";
+
+    const DIRECT_ADVERBIAL_VERBS: &[&str] = &[
+        "go", "goes", "went", "going", "gone", "is", "are", "was", "were", "be", "been", "being",
+        "stay", "stays", "broadcast", "broadcasts", "broadcasting", "broadcasted", "stream",
+        "streams", "streaming", "streamed", "livestream", "livestreams", "livestreaming",
+        "livestreamed", "perform", "performs", "performing", "performed", "play", "plays",
+        "playing", "played", "watch", "watches", "watching", "watched", "record", "records",
+        "recording", "recorded", "capture", "captures", "capturing", "captured", "air", "airs",
+        "airing", "aired", "transmit", "transmits", "transmitting", "transmitted", "film", "films",
+        "filming", "filmed", "seen", "heard",
+    ];
+
+    const OBJECT_COMPLEMENT_VERBS: &[&str] = &[
+        "hear", "hears", "hearing", "heard", "see", "sees", "seeing", "saw", "seen", "watch",
+        "watches", "watching", "watched", "catch", "catches", "catching", "caught", "broadcast",
+        "broadcasts", "broadcasting", "broadcasted", "stream", "streams", "streaming", "streamed",
+        "livestream", "livestreams", "livestreaming", "livestreamed", "air", "airs", "airing",
+        "aired", "perform", "performs", "performing", "performed", "play", "plays", "playing",
+        "played", "record", "records", "recording", "recorded", "film", "films", "filming",
+        "filmed", "capture", "captures", "capturing", "captured", "transmit", "transmits",
+        "transmitting", "transmitted", "show", "shows", "showing", "showed", "shown", "try",
+        "tries", "trying", "tried", "test", "tests", "testing", "tested", "run", "runs",
+        "running", "ran", "demo", "demos", "demoing", "demoed", "experience", "experiences",
+        "experiencing", "experienced",
+    ];
 
     // Strong verb cues first
     if let Some(p) = ctx.prev() {
@@ -419,6 +493,34 @@ fn disambiguate_live(ctx: &WordContext<'_>) -> Option<Vec<Phone>> {
             return parse_arpa_seq(VERB);
         }
     }
+
+    // Adverbial / object-complement "live" (/laɪv/), e.g.:
+    // - "She performed live on stage."
+    // - "You can hear me live." / "You can watch it live." / "Try it live in your browser."
+    // - "We broadcast the concert live from Tokyo."
+    // Guarded by `is_adverbial_live_next` so bare-infinitive verb complements like
+    // "Watch them live their lives." stay /lɪv/, and causatives ("Let me live.", "Help it live.")
+    // or prepositional phrases ("people like me live") never match.
+    if is_adverbial_live_next(ctx.next()) {
+        if let Some(p) = ctx.prev() {
+            if DIRECT_ADVERBIAL_VERBS.contains(&p) {
+                return parse_arpa_seq(ADJ);
+            }
+            if matches!(p, "me" | "us" | "him" | "her" | "it" | "them" | "this" | "that")
+                && ctx.prev2().is_some_and(|v| OBJECT_COMPLEMENT_VERBS.contains(&v))
+            {
+                return parse_arpa_seq(ADJ);
+            }
+            if matches!(
+                ctx.prev2(),
+                Some("the" | "a" | "an" | "this" | "my" | "your" | "his" | "her" | "its" | "our" | "their")
+            ) && ctx.prev3().is_some_and(|v| OBJECT_COMPLEMENT_VERBS.contains(&v))
+            {
+                return parse_arpa_seq(ADJ);
+            }
+        }
+    }
+
     if let Some(n) = ctx.next() {
         if matches!(
             n,
@@ -442,9 +544,6 @@ fn disambiguate_live(ctx: &WordContext<'_>) -> Option<Vec<Phone>> {
                 | "out"
                 | "under"
                 | "above"
-        ) && !matches!(
-            ctx.prev(),
-            Some("go" | "goes" | "went" | "going" | "gone" | "is" | "are" | "was" | "were" | "be" | "streaming" | "broadcast" | "broadcasting" | "aired" | "airing" | "perform" | "performing" | "played" | "playing" | "watch" | "watching")
         ) {
             return parse_arpa_seq(VERB);
         }
@@ -467,54 +566,12 @@ fn disambiguate_live(ctx: &WordContext<'_>) -> Option<Vec<Phone>> {
     }
 
     if let Some(p) = ctx.prev() {
-        if matches!(
-            p,
-            "go" | "goes"
-                | "went"
-                | "going"
-                | "gone"
-                | "is"
-                | "are"
-                | "was"
-                | "were"
-                | "be"
-                | "been"
-                | "being"
-                | "stay"
-                | "stays"
-                | "broadcast"
-                | "broadcasting"
-                | "stream"
-                | "streaming"
-                | "streamed"
-                | "perform"
-                | "performing"
-                | "performed"
-                | "play"
-                | "playing"
-                | "played"
-                | "watch"
-                | "watching"
-                | "watched"
-                | "recorded"
-                | "captured"
-                | "air"
-                | "airing"
-                | "aired"
-                | "seen"
-                | "heard"
-                | "a"
-                | "an"
-                | "the"
-                | "this"
-                | "that"
-                | "our"
-                | "my"
-                | "your"
-                | "their"
-                | "his"
-                | "her"
-        ) {
+        if DIRECT_ADVERBIAL_VERBS.contains(&p)
+            || matches!(
+                p,
+                "a" | "an" | "the" | "this" | "that" | "our" | "my" | "your" | "their" | "his" | "her"
+            )
+        {
             return parse_arpa_seq(ADJ);
         }
     }
