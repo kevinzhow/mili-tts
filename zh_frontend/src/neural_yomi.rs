@@ -478,6 +478,38 @@ impl<'a> MiliYomiZhInner<'a> {
         (best_sid, conf)
     }
 
+    fn predict_poly_row_dist(
+        &self,
+        h: &[f32],
+        pos: usize,
+        candidates: &[usize],
+    ) -> (usize, f32, Vec<(String, f32)>) {
+        let h_row = &h[pos * self.d..(pos + 1) * self.d];
+        let mut w_row = vec![0f32; self.d];
+        let mut scores = Vec::with_capacity(candidates.len());
+        let mut best_sid = candidates[0];
+        let mut best_score = f32::NEG_INFINITY;
+        for &sid in candidates {
+            row_of(&self.pinyin_w, sid, self.d, &mut w_row);
+            let score = dot(h_row, &w_row) + self.pinyin_b[sid];
+            scores.push(score);
+            if score > best_score {
+                best_score = score;
+                best_sid = sid;
+            }
+        }
+        let exps: Vec<f32> = scores.iter().map(|&s| (s - best_score).exp()).collect();
+        let denom: f32 = exps.iter().sum();
+        let inv_denom = if denom > 0.0 { 1.0 / denom } else { 1.0 };
+        let conf = inv_denom;
+        let dist = candidates
+            .iter()
+            .zip(exps.iter())
+            .map(|(&sid, &e)| (self.syllables[sid].clone(), e * inv_denom))
+            .collect();
+        (best_sid, conf, dist)
+    }
+
     fn predict_breaks(&self, h: &[f32], n: usize, n_pad: usize) -> Vec<u8> {
         let logits = self.break_head.apply(h, n_pad);
         let mut out = Vec::with_capacity(n);
@@ -537,6 +569,50 @@ impl<'a> MiliYomiZhInner<'a> {
 
     fn predict(&self, text: &str) -> NeuralYomiPrediction {
         self.predict_with_conf(text).0
+    }
+
+    fn predict_with_cand_probs(
+        &self,
+        text: &str,
+    ) -> (NeuralYomiPrediction, Vec<f32>, Vec<Vec<(String, f32)>>) {
+        let chars: Vec<char> = text.chars().collect();
+        let total = chars.len();
+        if total == 0 {
+            return (
+                NeuralYomiPrediction {
+                    pinyin: Vec::new(),
+                    breaks: Vec::new(),
+                },
+                Vec::new(),
+                Vec::new(),
+            );
+        }
+
+        let mut pinyin = Vec::with_capacity(total);
+        let mut confs = Vec::with_capacity(total);
+        let mut dists = Vec::with_capacity(total);
+        let mut breaks = Vec::with_capacity(total);
+
+        for range in chunk_ranges(&chars, self.max_chars) {
+            let chunk = &chars[range];
+            let n = chunk.len();
+            let (h, n_pad) = self.encode_chunk(chunk);
+            for (local_i, &ch) in chunk.iter().enumerate() {
+                if let Some(cands) = self.poly_candidates.get(&ch) {
+                    let (best_sid, conf, dist) = self.predict_poly_row_dist(&h, local_i, cands);
+                    pinyin.push(Some(self.syllables[best_sid].clone()));
+                    confs.push(conf);
+                    dists.push(dist);
+                } else {
+                    pinyin.push(None);
+                    confs.push(0.0);
+                    dists.push(Vec::new());
+                }
+            }
+            breaks.extend(self.predict_breaks(&h, n, n_pad));
+        }
+
+        (NeuralYomiPrediction { pinyin, breaks }, confs, dists)
     }
 
     fn predict_poly_at(&self, text: &str, char_idx: usize) -> Option<String> {
@@ -614,6 +690,14 @@ impl MiliYomiZh {
     /// Predict polyphone readings, prosodic breaks, and per-character candidate softmax confidences.
     pub fn predict_with_conf(&self, text: &str) -> (NeuralYomiPrediction, Vec<f32>) {
         self.inner.predict_with_conf(text)
+    }
+
+    /// Predict polyphone readings, prosodic breaks, top-1 confidences, and full candidate probability distributions.
+    pub fn predict_with_cand_probs(
+        &self,
+        text: &str,
+    ) -> (NeuralYomiPrediction, Vec<f32>, Vec<Vec<(String, f32)>>) {
+        self.inner.predict_with_cand_probs(text)
     }
 
     /// Predict the disambiguated syllable for a single character at `char_idx` in `text`.

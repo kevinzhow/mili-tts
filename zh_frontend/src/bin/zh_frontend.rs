@@ -364,8 +364,9 @@ fn run_yomi_eval(fe: &ZhFrontend, yomi: &MiliYomiZh, jsonl_path: &str) -> io::Re
             continue;
         };
 
-        let (pred, confs) = yomi.predict_with_conf(text);
-        let live_out = fe.predict_sentence_pre_sandhi_from_pred(text, &pred, &confs);
+        let (pred, confs, dists) = yomi.predict_with_cand_probs(text);
+        let live_out =
+            fe.predict_sentence_pre_sandhi_from_cand_probs(text, &pred, &confs, &dists);
         let chars: Vec<char> = text.chars().collect();
 
         for entry in polys {
