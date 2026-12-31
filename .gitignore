@@ -11,6 +11,9 @@ build/
 # Rust
 target/
 zh_frontend/target/
+en_frontend/target/
+web/wasm/target/
+web/dist/
 
 # Data, training runs, and binary artifacts
 /data/

@@ -2,10 +2,10 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>mili-tts: Chinese speech from a grain of rice</title>
-<meta name="description" content="Type a sentence in Chinese and your browser reads it aloud. The model of one voice is 5.1 MB. No server takes part.">
-<meta property="og:title" content="mili-tts: Chinese speech from a grain of rice">
-<meta property="og:description" content="Type a sentence in Chinese and your browser reads it aloud. The model of one voice is 5.1 MB. No server takes part.">
+<title>mili-tts: Chinese and English speech from a grain of rice</title>
+<meta name="description" content="Type Chinese, English, or both and your browser reads it aloud. One 5.1 MB bilingual trunk plus 126 KiB voice adapters. No server takes part.">
+<meta property="og:title" content="mili-tts: Chinese and English speech from a grain of rice">
+<meta property="og:description" content="Type Chinese, English, or both and your browser reads it aloud. One 5.1 MB bilingual trunk plus 126 KiB voice adapters. No server takes part.">
 <meta property="og:image" content="https://kevinzhow.github.io/mili-tts/banner.png">
 <meta name="theme-color" content="#1c6b4a">
 <link rel="alternate" hreflang="zh" href="https://kevinzhow.github.io/mili-tts/">
@@ -22,49 +22,49 @@
 
 <main>
   <section class="stage">
-    <h1>Chinese speech from a grain of rice</h1>
-    <p class="lead">Type a sentence in Mandarin Chinese and your browser reads it aloud. The text never leaves this device.</p>
+    <h1>Chinese and English speech from a grain of rice</h1>
+    <p class="lead">Type Mandarin Chinese, English, or code-switched text and your browser reads it aloud. Nothing leaves this device.</p>
     <form id="speak">
-      <label class="hidden" for="text">Chinese text to read</label>
-      <textarea id="text" lang="zh-Hans" rows="2" maxlength="400" spellcheck="false">一行人去中国银行，重新办理重要业务。</textarea>
+      <label class="hidden" for="text">Text to read aloud</label>
+      <textarea id="text" rows="2" maxlength="400" spellcheck="false">Have you ever noticed how quiet the city feels right after an evening summer rain?</textarea>
       <div class="controls">
         <fieldset id="voices" hidden><legend class="hidden">Voice</legend></fieldset>
-        <label>Speed <input id="speed" type="range" min="0.6" max="1.6" step="0.1" value="1"><output id="speed-value" for="speed"></output></label>
+        <label title="1.0x uses calibrated defaults (zh 0.98, en 0.92, code-switching 0.95)">Speed <input id="speed" type="range" min="0.6" max="1.6" step="0.1" value="1"><output id="speed-value" for="speed"></output></label>
         <label>Pitch <input id="pitch" type="range" min="-6" max="6" step="1" value="0"><output id="pitch-value" for="pitch"></output></label>
         <button id="go" disabled>Downloading</button>
       </div>
     </form>
-    <div id="rice" lang="zh-Hans" aria-live="off"></div>
-    <p class="status"><span id="note" role="status">The first visit downloads about 10 MB, which then stays on this device.</span> <a id="save" download="mili-tts.wav" hidden>Save WAV</a></p>
+    <div id="rice" aria-live="off"></div>
+    <p class="status"><span id="note" role="status">The first visit downloads about 12 MB (including the 5.1 MB shared trunk). Switching voices loads only 126 KiB.</span> <a id="save" download="mili-tts.wav" hidden>Save WAV</a></p>
     <div id="samples">
-      <button type="button"><span lang="zh-Hans">一行人去中国银行，行长出来迎接。</span><small>A party goes to the Bank of China; its president comes out to greet them.</small></button>
-      <button type="button"><span lang="zh-Hans">吉他弹得真好，掌声响了很久。</span><small>The guitar was played so well, the applause went on and on.</small></button>
-      <button type="button"><span lang="zh-Hans">红凤凰，粉凤凰，红粉凤凰，花凤凰。</span><small>Red phoenix, pink phoenix: a tongue twister.</small></button>
-      <button type="button"><span lang="zh-Hans">你吃饭了吗？外面下雨了，记得带伞。</span><small>Have you eaten? It is raining, take an umbrella.</small></button>
+      <button type="button"><span data-prompt>Have you ever noticed how quiet the city feels right after an evening summer rain?</span><small>English yes/no question with natural rising intonation.</small></button>
+      <button type="button"><span data-prompt lang="zh-Hans">我们的太阳系有八大行星：水星、金星、地球、火星、木星、土星、天王星和海王星。</span><small>Mandarin colon pause and enumeration.</small></button>
+      <button type="button"><span data-prompt lang="zh-Hans">一行人去中国银行，行长出来迎接。</span><small>Mandarin polyphones: xíng, háng, and hángzhǎng.</small></button>
+      <button type="button"><span data-prompt>这个 audio pipeline 的 latency 非常低：不仅支持离线推理，还能实时切换三个不同的 voice。</span><small>Mid-sentence Chinese-English code-switching.</small></button>
     </div>
   </section>
 
   <section class="facts">
-    <div><strong>5.1 MB</strong><p>The size of the model of one voice, with 4.5 million parameters.</p></div>
-    <div><strong>98.5%</strong><p>Characters with several readings that are read right, in a public test of 10,254 sentences.</p></div>
-    <div><strong>1.7%</strong><p>Characters a speech recognizer mishears, in a public test of 2,020 sentences. This is the highest of the three voices.</p></div>
+    <div><strong>5.1 MB</strong><p>One frozen bilingual trunk covering Mandarin, English, and code-switching.</p></div>
+    <div><strong>126 KiB</strong><p>Size of each voice FiLM adapter for instant hot-swap without reloading the trunk.</p></div>
+    <div><strong>5.45 MB</strong><p>Total weight download for all three voices, down from 14.5 MB in v0.2.0.</p></div>
   </section>
 
   <section>
     <h2>How it reads</h2>
-    <p>First, numbers and symbols are written out as words and each character gets its pinyin. A small model settles the characters with several readings and places the pauses, and then the tones are adjusted to their neighbours. The voice model gives every sound its length, draws the pitch and makes 24 kHz audio.</p>
+    <p>Mandarin text runs through pure-Rust normalization, pinyin lookup, neural polyphone and pause prediction, and tone sandhi. English runs through a pure-Rust CMUdict and letter-to-sound front end with lexical stress. Both join in a single 111-symbol bilingual space, and the frozen trunk plus 126 KiB voice adapter synthesize 24 kHz audio at calibrated per-language speeds (0.98 Mandarin, 0.92 English, 0.95 mixed).</p>
     <a class="figure" href="architecture.png"><img src="architecture.png" alt="From text to speech: pinyin and tone changes, tokens, the five parts of the voice model, pitch and waveform" width="1800" height="1180" loading="lazy"></a>
   </section>
 
   <section>
     <h2>Use it in your own project</h2>
-    <p>The Chinese front end and its model run in pure Rust, and the voice model is a GGUF file, so it runs on desktops, phones and in the browser. How to use it, how to train it and all the measurements are on <a href="https://github.com/kevinzhow/mili-tts">GitHub</a>.</p>
+    <p>Both front ends and the polyphone model run in pure Rust, and the shared trunk and FiLM adapters are GGUF files that run on desktops, phones, and in the browser. Usage, training scripts, and benchmarks are on <a href="https://github.com/kevinzhow/mili-tts">GitHub</a>.</p>
   </section>
 
   <section>
     <h2>Three voices</h2>
-    <p>Su Qing and Lin Xi are female voices, Lu Chuan is male, and each voice is a model file of its own. They are not real people: the open Qwen3-TTS designed them from a written description, and mili-tts was trained on recordings it made. The base model was trained on the public corpus AISHELL-3.</p>
-    <p>Code, models and all three voices are open under Apache-2.0, for commercial use as well. You can also train a new voice on your own recordings, with the base model on <a href="https://huggingface.co/kevinzhow/mili-tts">Hugging Face</a>.</p>
+    <p>Su Qing and Lin Xi are female voices and Lu Chuan is male. All three share one 5.07 MB frozen bilingual trunk and hot-swap via 126 KiB <code>.film.gguf</code> adapters. They are not real people: the open Qwen3-TTS designed them from written descriptions, and each adapter was trained on synthetic recordings.</p>
+    <p>Code, trunk weights, and all three voice adapters are Apache-2.0 for commercial use. You can also train a new 126 KiB adapter on your own recordings with the weights on <a href="https://huggingface.co/kevinzhow/mili-tts">Hugging Face</a>.</p>
   </section>
 </main>
 

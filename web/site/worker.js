@@ -1,12 +1,12 @@
-// Runs the frontend, mili-yomi-zh and the voice model away from the page's own thread.
+// Runs the bilingual ZH-EN frontends, mili-yomi-zh, frozen trunk, and FiLM voice adapters off the main thread.
 
 // A function with one relaxed SIMD instruction validates only where the browser has relaxed SIMD.
 const relaxed = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 15, 1, 13, 0,
   65, 1, 253, 15, 65, 2, 253, 15, 253, 128, 2, 11]));
 
 let mili, module, voices;
-let current = 0, chosen = ""; // the request being spoken, and the voice file it needs
-const models = new Map(); // by file name: the place of a voice model in the wasm, or the promise of it
+let current = 0, chosen = ""; // the request being spoken, and the voice adapter file it needs
+const adapters = new Map(); // by file name: adapter handle in wasm, or the promise of it
 
 /** Nothing in some private windows, and none over plain HTTP. */
 const openCache = async () => globalThis.caches?.open("mili-tts").catch(() => null);
@@ -44,14 +44,20 @@ async function forgetOldFiles(names) {
   for (const request of await cache.keys()) if (!wanted.has(request.url)) await cache.delete(request);
 }
 
+/** Copies bytes into reserved wasm linear memory. */
+function copyIntoWasm(bytes) {
+  const at = module.reserve(bytes.length);
+  new Uint8Array(module.wasm_memory().buffer, at, bytes.length).set(bytes);
+}
+
 async function load() {
   const files = await (await fetch("files.json", { cache: "no-cache" })).json();
   const { glue, wasm } = files[relaxed ? "relaxed" : "simd"];
   voices = files.voices;
-  const wanted = [wasm, files.yomi, voices[0].file];
+  const wanted = [wasm, files.yomi, files.trunk, voices[0].file];
   const total = wanted.reduce((sum, file) => sum + file.size, 0);
   const got = wanted.map(() => 0);
-  const [code, yomi, voice] = await Promise.all(wanted.map((file, i) => download(file.name, (length) => {
+  const [code, yomi, trunk, firstAdapter] = await Promise.all(wanted.map((file, i) => download(file.name, (length) => {
     got[i] = length;
     postMessage({ type: "progress", done: got.reduce((a, b) => a + b, 0) / total });
   })));
@@ -59,47 +65,50 @@ async function load() {
   await module.default({ module_or_path: code });
   mili = new module.Mili();
   mili.load_yomi(yomi);
-  models.set(voices[0].file.name, add(voice));
+  copyIntoWasm(trunk);
+  mili.load_trunk();
+  const firstHandle = addAdapter(firstAdapter, true);
+  adapters.set(voices[0].file.name, firstHandle);
   postMessage({ type: "ready", voices: voices.map((v) => v.voice), sampleRate: mili.sample_rate(), hop: mili.hop() });
-  forgetOldFiles([...wanted, ...voices.map((v) => v.file)].map((file) => file.name)).catch(() => {});
+  forgetOldFiles([wasm, files.yomi, files.trunk, ...voices.map((v) => v.file)].map((file) => file.name)).catch(() => {});
 }
 
-/** Gives the wasm a voice file and returns its place there. */
-function add(bytes) {
-  const at = module.reserve(bytes.length);
-  new Uint8Array(module.wasm_memory().buffer, at, bytes.length).set(bytes);
-  const model = mili.load_voice();
-  mili.speak(["<bos>", "a", "<eos>"], new Uint8Array([0, 1, 0]), model, 0, 1, 0, 0).free(); // so the first press is quick
-  return model;
+/** Gives the wasm a 126 KiB .film.gguf voice adapter and returns its handle. */
+function addAdapter(bytes, warmup = false) {
+  copyIntoWasm(bytes);
+  const handle = mili.load_adapter();
+  if (warmup) mili.speak(["<bos>", "a", "<eos>"], new Uint8Array([0, 1, 0]), handle, 0.98, 0, 0).free();
+  return handle;
 }
 
-/** The place of a voice file in the wasm; it is fetched the first time its voice is chosen. */
-function model(file) {
-  if (!models.has(file.name)) {
+/** Handle of a voice adapter in wasm; fetched once (126 KiB) the first time its voice is chosen. */
+function adapter(file) {
+  if (!adapters.has(file.name)) {
     const received = (length) => chosen === file.name && postMessage({ type: "fetch", id: current, done: length / file.size });
     received(0);
-    models.set(file.name, download(file.name, received).then(add).catch((error) => {
-      models.delete(file.name);
+    adapters.set(file.name, download(file.name, received).then((bytes) => addAdapter(bytes)).catch((error) => {
+      adapters.delete(file.name);
       throw error;
     }));
   }
-  return models.get(file.name);
+  return adapters.get(file.name);
 }
 
 async function speak({ id, text, voice, speed, pitch }) {
   current = id;
-  const { file, who } = voices[voice];
+  const { file } = voices[voice];
   chosen = file.name;
-  const place = await model(file);
+  const handle = await adapter(file);
   if (current !== id) return;
   const sentences = JSON.parse(mili.read(text));
   postMessage({ type: "read", id, sentences });
-  for (const [index, { symbols, tones }] of sentences.entries()) {
+  for (const [index, { symbols, tones, default_speed: defaultSpeed = 1 }] of sentences.entries()) {
+    const effectiveSpeed = Math.min(4.0, Math.max(0.25, speed * defaultSpeed));
     const start = performance.now();
-    const speech = mili.speak(symbols, Uint8Array.from(tones), place, who, speed, pitch, 0);
+    const speech = mili.speak(symbols, Uint8Array.from(tones), handle, effectiveSpeed, pitch, 0);
     const audio = speech.audio(), durations = speech.durations();
     speech.free();
-    postMessage({ type: "audio", id, index, audio, durations, took: performance.now() - start }, [audio.buffer, durations.buffer]);
+    postMessage({ type: "audio", id, index, audio, durations, took: performance.now() - start, effectiveSpeed }, [audio.buffer, durations.buffer]);
     await new Promise((resolve) => setTimeout(resolve)); // lets a newer request in
     if (current !== id) return;
   }

@@ -1,6 +1,8 @@
-// Turns what the frontend gives for a sentence into the characters the page shows, each with its pinyin and its frames.
+// Turns what the bilingual frontend gives for a sentence into the display cells the page shows,
+// each with its Mandarin pinyin or English ARPAbet reading and its token frame span.
 
 const MARKS = { a: "āáǎà", e: "ēéěè", i: "īíǐì", o: "ōóǒò", u: "ūúǔù", ü: "ǖǘǚǜ" };
+const ARPA_RE = /^[A-Z]+$/;
 
 /** hang2 -> háng */
 export function marked(syllable) {
@@ -13,7 +15,7 @@ export function marked(syllable) {
   return letters.join("");
 }
 
-/** The cells of a sentence: {text, pinyin: [...], tokens: [first, last + 1]}. Text read as several syllables is one cell. */
+/** The cells of a sentence: {text, pinyin: [...], arpa: [...], tokens: [first, last + 1]}. */
 export function cells(text, { symbols, tones, pinyin, symbol_spans: spans }) {
   const out = [];
   let syllable = 0, previous = null;
@@ -23,9 +25,16 @@ export function cells(text, { symbols, tones, pinyin, symbol_spans: spans }) {
       continue;
     }
     const key = `${span.utf16_start}-${span.utf16_end}`;
-    if (key !== previous) out.push({ text: text.slice(span.utf16_start, span.utf16_end), pinyin: [], tokens: [out.length ? i : 0, i + 1] });
-    out.at(-1).tokens[1] = i + 1;
-    if (tones[i]) out.at(-1).pinyin.push(marked(pinyin[syllable++]));
+    if (key !== previous) out.push({ text: text.slice(span.utf16_start, span.utf16_end), pinyin: [], arpa: [], tokens: [out.length ? i : 0, i + 1] });
+    const cell = out.at(-1);
+    cell.tokens[1] = i + 1;
+    const tone = tones[i];
+    if (tone >= 1 && tone <= 5) {
+      const py = pinyin[syllable++];
+      if (py) cell.pinyin.push(marked(py));
+    } else if (ARPA_RE.test(symbols[i])) {
+      cell.arpa.push(tone >= 6 ? `${symbols[i]}${tone - 6}` : symbols[i]);
+    }
     previous = key;
   }
   if (out.length) out.at(-1).tokens[1] = symbols.length;

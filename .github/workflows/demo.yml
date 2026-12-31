@@ -4,9 +4,9 @@ name: Demo page
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/demo.yml", "assets/*.png", "web/**", "zh_frontend/**"]
+    paths: [".github/workflows/demo.yml", "assets/*.png", "web/**", "zh_frontend/**", "en_frontend/**"]
   pull_request:
-    paths: [".github/workflows/demo.yml", "assets/*.png", "web/**", "zh_frontend/**"]
+    paths: [".github/workflows/demo.yml", "assets/*.png", "web/**", "zh_frontend/**", "en_frontend/**"]
   workflow_dispatch:
 
 permissions:
@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The revision of huggingface.co/kevinzhow/mili-tts the page serves. The checksums below belong to it.
-  WEIGHTS: 71f78eee0a7c6c8b4baec279e146149ae69ad8e4
+  # The v0.3.0 revision of huggingface.co/kevinzhow/mili-tts the page serves. The checksums below belong to it.
+  WEIGHTS: 6d4e1f443b9e8e762a430b7d6dac861c8eda28a0
   WASM_BINDGEN: 0.2.130
 
 jobs:
@@ -39,20 +39,32 @@ jobs:
           echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
-      - name: Download the weights
+      - name: Download the v0.3.0 weights
         working-directory: ${{ runner.temp }}
         run: |
-          for file in mili-tts-zh/mili-tts-zh-suqing-q8_0.gguf mili-tts-zh/mili-tts-zh-luchuan-q8_0.gguf mili-tts-zh/mili-tts-zh-linxi-q8_0.gguf mili-yomi-zh/mili-yomi-zh-q4_1.gguf; do
+          for file in \
+            mili-yomi-zh/mili-yomi-zh-q4_1.gguf \
+            mili-tts-zh-en/mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf \
+            mili-tts-zh-en/mili-tts-zh-en-v0.3.0-suqing-pn1p0-q8_0.film.gguf \
+            mili-tts-zh-en/mili-tts-zh-en-v0.3.0-linxi-pn1p0-q8_0.film.gguf \
+            mili-tts-zh-en/mili-tts-zh-en-v0.3.0-luchuan-pn1p0-q8_0.film.gguf; do
             curl -fsSLO --retry 3 "https://huggingface.co/kevinzhow/mili-tts/resolve/$WEIGHTS/$file"
           done
           sha256sum --check <<'SUMS'
-          37d2f9f1754fe12b677038dc17d2cbfef2ca4c29d0d1af244312efb31af5c8f0  mili-tts-zh-suqing-q8_0.gguf
-          4628d5b23f1f43fc59fee7ba1264cd3b62963849cc3648ccb3e2e3e2db86193e  mili-tts-zh-luchuan-q8_0.gguf
-          8896fa5bcf90febedffa89674152c9da0a23a58ae4e03b5997af30d185a0c12e  mili-tts-zh-linxi-q8_0.gguf
           fe32d8f5f578ffae197ff47a2e3851adc4b15ceafe1a2394245f40fe69d10a7d  mili-yomi-zh-q4_1.gguf
+          7d906c8c849f80d1bec8a5b61e368c3bcbd0ac3d2d1cdcf8dfcf5fe550d3b5a6  mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf
+          0bda8bbb64a0ef5a8d24eca13f08332145273f5da3faa57625a42e9263547c08  mili-tts-zh-en-v0.3.0-suqing-pn1p0-q8_0.film.gguf
+          7165b0314f631c36df56e6b89367e212087c939e13638d444d749d0fd1bae85b  mili-tts-zh-en-v0.3.0-linxi-pn1p0-q8_0.film.gguf
+          0fd553d327c2944d57fd3b1ca8b730f81bcd32d1cc9612bdea3ac2d993f74e50  mili-tts-zh-en-v0.3.0-luchuan-pn1p0-q8_0.film.gguf
           SUMS
       - name: Build the page
-        run: node web/build.mjs "$RUNNER_TEMP/mili-yomi-zh-q4_1.gguf" "$RUNNER_TEMP/mili-tts-zh-suqing-q8_0.gguf" "$RUNNER_TEMP/mili-tts-zh-luchuan-q8_0.gguf" "$RUNNER_TEMP/mili-tts-zh-linxi-q8_0.gguf"
+        run: |
+          node web/build.mjs \
+            "$RUNNER_TEMP/mili-yomi-zh-q4_1.gguf" \
+            --trunk "$RUNNER_TEMP/mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf" \
+            "$RUNNER_TEMP/mili-tts-zh-en-v0.3.0-suqing-pn1p0-q8_0.film.gguf" \
+            "$RUNNER_TEMP/mili-tts-zh-en-v0.3.0-linxi-pn1p0-q8_0.film.gguf" \
+            "$RUNNER_TEMP/mili-tts-zh-en-v0.3.0-luchuan-pn1p0-q8_0.film.gguf"
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web/dist
