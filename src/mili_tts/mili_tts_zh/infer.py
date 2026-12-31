@@ -1,5 +1,6 @@
-"""Mandarin text-to-24kHz-audio stage-by-stage inference using M0 zh-frontend."""
+"""Mandarin/bilingual text-to-24kHz-audio stage-by-stage inference using M0 zh-frontend."""
 import math
+import re
 
 import torch
 from torch import nn
@@ -11,6 +12,34 @@ from .text import ZhFrontendClient, finished, model_input, sentences, shorter
 
 PEAK = 0.99
 TOKEN_MARGIN = 12
+CALIBRATED_DEFAULT_SPEEDS = {"zh": 0.98, "en": 0.92, "cs": 0.95}
+_HANZI_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def detect_language(text: str) -> str:
+    """Classify text into 'zh', 'en', or 'cs' for calibrated default speed lookup."""
+    has_zh = bool(_HANZI_RE.search(text))
+    has_en = bool(_LATIN_RE.search(text))
+    if has_zh and has_en:
+        return "cs"
+    if has_en:
+        return "en"
+    return "zh"
+
+
+def resolve_speed(speed=None, *, text: str | None = None, language: str | None = None) -> float:
+    """Return explicit speed override if provided, else calibrated v0.3.0 per-language default."""
+    if speed is not None:
+        return float(speed)
+    if language is not None and language != "auto":
+        key = language.strip().lower()
+        if key not in CALIBRATED_DEFAULT_SPEEDS:
+            raise ValueError(
+                f"unknown language {language!r}; expected one of {', '.join(sorted(CALIBRATED_DEFAULT_SPEEDS))}"
+            )
+        return CALIBRATED_DEFAULT_SPEEDS[key]
+    return CALIBRATED_DEFAULT_SPEEDS[detect_language(text or "")]
 
 
 class NothingToSay(ValueError):
@@ -291,9 +320,21 @@ def limit_peak(wave, peak=PEAK):
     return wave * (peak / loudest) if loudest > peak else wave
 
 
-def speak(model, frontend: ZhFrontendClient, text, voice, speed=1.0, pitch_shift=0.0, seed=0, pitch_range=1.0, peak=PEAK):
+def speak(
+    model,
+    frontend: ZhFrontendClient,
+    text,
+    voice,
+    speed=None,
+    pitch_shift=0.0,
+    seed=0,
+    pitch_range=1.0,
+    peak=PEAK,
+    language=None,
+):
     if voice not in model.config.voices:
         raise ValueError(f"the model has no voice {voice!r}; it has {', '.join(model.config.voices)}")
+    effective_speed = resolve_speed(speed, text=text, language=language)
     limit = model.config.max_tokens - TOKEN_MARGIN
     waves, spoken = [], []
 
@@ -304,7 +345,7 @@ def speak(model, frontend: ZhFrontendClient, text, voice, speed=1.0, pitch_shift
         symbols, ids, stress = model_input(*layer)
         if len(ids) <= limit:
             try:
-                wave, _ = utterance(model, ids, stress, voice, speed, pitch_shift, seed + len(waves), pitch_range)
+                wave, _ = utterance(model, ids, stress, voice, effective_speed, pitch_shift, seed + len(waves), pitch_range)
             except UtteranceTooLong:
                 pass
             else:
@@ -338,7 +379,18 @@ def main(argv=None):
     source.add_argument("--text-file", type=Path)
     parser.add_argument("--voice", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--speed", type=float, default=1.0)
+    parser.add_argument(
+        "--speed",
+        type=float,
+        default=None,
+        help="Explicit speaking rate override (default: calibrated zh=0.98, en=0.92, cs=0.95).",
+    )
+    parser.add_argument(
+        "--language",
+        choices=("auto", "zh", "en", "cs"),
+        default="auto",
+        help="Language profile for calibrated default speed when --speed is omitted.",
+    )
     parser.add_argument("--pitch-shift", type=float, default=0.0)
     parser.add_argument("--pitch-range", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=0)
@@ -349,7 +401,17 @@ def main(argv=None):
         parser.error(f"--voice: the model has voices {', '.join(model.config.voices)}")
     text = args.text if args.text is not None else args.text_file.read_text(encoding="utf-8")
     frontend = ZhFrontendClient(args.zh_frontend)
-    wave, spoken = speak(model, frontend, text, args.voice, args.speed, args.pitch_shift, args.seed, args.pitch_range)
+    wave, spoken = speak(
+        model,
+        frontend,
+        text,
+        args.voice,
+        args.speed,
+        args.pitch_shift,
+        args.seed,
+        args.pitch_range,
+        language=None if args.language == "auto" else args.language,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     sf.write(args.output, wave.numpy(), model.config.sample_rate, subtype="PCM_16")
     print(f"wrote {len(wave) / model.config.sample_rate:.2f} s in {len(spoken)} utterances to {args.output}")

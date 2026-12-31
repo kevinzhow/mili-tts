@@ -1,4 +1,4 @@
-"""MiliTTS network with Mandarin zh-l1-1 embeddings (72 symbols, 6 tone values).
+"""MiliTTS network supporting zh-l1-1 (72 symbols, 6 tones) and en-l1-1 (52 symbols, 4 stresses) via InputSpec.
 
 Tensor names and shapes match layout-2 GGUF wire-format conventions for unmodified runtime loading.
 """
@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .text import BOS, EOS, PHONE_IDS, PITCH_VALUES, SYMBOL_TO_ID, SYMBOLS, VOWELS
+from .input_spec import resolve_input_spec
 
 
 class UtteranceTooLong(ValueError):
@@ -184,7 +184,7 @@ class SourceFilter(nn.Module):
     def _shape(source, response, fft, hop, window):
         return filtered(F.pad(source, (0, fft // 2)), response, fft, hop, window)[:, : source.shape[-1]]
 
-    def forward(self, hidden, f0, lengths, noise=None, phase=None, harmonic_phase=None, harmonic_gain=None):
+    def forward(self, hidden, f0, lengths, noise=None, phase=None, harmonic_phase=None, harmonic_gain=None, return_components: bool = False):
         c = self.config
         frames = hidden.shape[1]
         samples = frames * c.hop
@@ -213,19 +213,21 @@ class SourceFilter(nn.Module):
             pulses = pulse_train(f0, c.sample_rate, c.hop, c.harmonic_limit, phase) * audible
             if noise is None:
                 noise = torch.randn(hidden.shape[0], samples, device=hidden.device)
-            wave = (
-                self._shape(pulses, harmonic_response, c.synth_fft, c.synth_hop, self.synth_window)
-                + self._shape(noise * audible, noise_response, c.noise_fft, c.noise_hop, self.noise_window)
-            )
-            return wave * audible
+            harmonic_wave = self._shape(pulses, harmonic_response, c.synth_fft, c.synth_hop, self.synth_window)
+            noise_wave = self._shape(noise * audible, noise_response, c.noise_fft, c.noise_hop, self.noise_window)
+            wave = (harmonic_wave + noise_wave) * audible
+            if return_components:
+                return wave, harmonic_wave * audible, noise_wave * audible
+            return wave
 
 
 class MiliTTS(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, input_spec=None):
         super().__init__()
         self.config = c = config
-        self.tokens = nn.Embedding(len(SYMBOLS), c.channels, padding_idx=0)
-        self.stress = nn.Embedding(PITCH_VALUES, c.channels)
+        self.input_spec = spec = resolve_input_spec(input_spec)
+        self.tokens = nn.Embedding(len(spec.symbols), c.channels, padding_idx=0)
+        self.stress = nn.Embedding(spec.pitch_values, c.channels)
         self.voices = nn.Embedding(len(c.voices), c.channels)
         self.encoder = Stack(c, c.encoder_layers)
         self.duration = Predictor(c, 2)
@@ -236,14 +238,14 @@ class MiliTTS(nn.Module):
         self.prosody_projection = nn.Linear(3, c.channels)
         self.acoustic_stack = Stack(c, c.acoustic_layers)
         self.vocoder = SourceFilter(c)
-        phones = torch.zeros(len(SYMBOLS), dtype=torch.bool)
-        phones[sorted(PHONE_IDS)] = True
+        phones = torch.zeros(len(spec.symbols), dtype=torch.bool)
+        phones[sorted(spec.phone_ids)] = True
         self.register_buffer("phone_tokens", phones, persistent=False)
-        vowels = torch.zeros(len(SYMBOLS), dtype=torch.bool)
-        vowels[[SYMBOL_TO_ID[v] for v in VOWELS]] = True
+        vowels = torch.zeros(len(spec.symbols), dtype=torch.bool)
+        vowels[sorted(spec.vowel_ids)] = True
         self.register_buffer("vowel_tokens", vowels, persistent=False)
-        edges = torch.zeros(len(SYMBOLS), dtype=torch.bool)
-        edges[[SYMBOL_TO_ID[BOS], SYMBOL_TO_ID[EOS]]] = True
+        edges = torch.zeros(len(spec.symbols), dtype=torch.bool)
+        edges[[spec.bos_id, spec.eos_id]] = True
         self.register_buffer("edge_tokens", edges, persistent=False)
 
     def encode(self, tokens, stress, lengths, voices):

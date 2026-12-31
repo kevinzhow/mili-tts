@@ -954,13 +954,13 @@ pub fn normalize(raw: &str, opencc: &OpenCcT2S) -> Vec<NormSpan> {
         }
         let span = span_for_bytes(i, i + ch_len, &byte_to_char, &char_spans);
         match ch {
-            '…' => push_punct(&mut spans, PunctKind::Ellipsis, span),
+            '…' | '：' | ':' => push_punct(&mut spans, PunctKind::Ellipsis, span),
             '—' | '–' => push_punct(&mut spans, PunctKind::Dash, span),
             '。' | '.' => push_punct(&mut spans, PunctKind::Period, span),
             '，' | ',' | '；' | ';' => push_punct(&mut spans, PunctKind::Comma, span),
             '？' | '?' => push_punct(&mut spans, PunctKind::Question, span),
             '！' | '!' => push_punct(&mut spans, PunctKind::Exclam, span),
-            '：' | ':' | '、' | '(' | ')' | '（' | '）' => {
+            '、' | '(' | ')' | '（' | '）' => {
                 push_punct(&mut spans, PunctKind::Pause, span);
             }
             '~' | '～' => {
@@ -1112,5 +1112,14 @@ mod tests {
         assert_eq!(int_to_hanzi(10_000_000_000_000_001), "一万兆零一");
         assert!(!int_to_hanzi(u64::MAX).is_empty());
         assert_eq!(to_text(&normalize("10000000000000000", &cc)), "一万兆");
+    }
+
+    #[test]
+    fn colon_maps_to_ellipsis_while_enum_comma_semicolon_and_time_ratio_preserved() {
+        let cc = OpenCcT2S::load_embedded();
+        assert_eq!(to_text(&normalize("要点：第一、第二；第三。", &cc)), "要点…第一;第二,第三.");
+        assert_eq!(to_text(&normalize("注意:这里（说明）", &cc)), "注意…这里;说明;");
+        assert_eq!(to_text(&normalize("12:30开会", &cc)), "十二点三十分开会");
+        assert_eq!(to_text(&normalize("比分3:2", &cc)), "比分三比二");
     }
 }

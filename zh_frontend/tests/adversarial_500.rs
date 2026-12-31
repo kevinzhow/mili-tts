@@ -754,7 +754,7 @@ fn adversarial_500_mandarin_suite() {
         ("等等...", "…"),
         ("北京——上海", "—"),
         ("苹果；香蕉", ","),
-        ("第一：出发", "#2"),
+        ("第一：出发", "…"),
         ("红、黄、蓝", "#2"),
     ];
     for &(inp, expected_sym) in punct_checks {

@@ -1,7 +1,7 @@
-"""Checkpoint settings and reading/writing for mili-tts-zh.
+"""Checkpoint settings and reading/writing for mili-tts.
 
 Uses layout-compatible checkpoint metadata (model='chibi-tts', format=1) so exported GGUFs load
-unmodified in chibi-runtime, with Mandarin zh-l1-1 input, power-of-2 vocoder FFT invariants
+unmodified in chibi-runtime, with zh-l1-1 and en-l1-1 input specs, power-of-2 vocoder FFT invariants
 enforced at construction, and harmonic_limit=0.47 (11.28 kHz at 24 kHz).
 """
 import math
@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 
+from .input_spec import resolve_input_spec
 from .text import identity as input_identity
 
 # Wire-format compatibility keys so exported checkpoints and GGUFs load unmodified in chibi-runtime.
@@ -227,10 +228,18 @@ def check_identity(identity):
         raise ValueError("data is a list of credits, one object each")
 
 
-def save(folder, model, identity, step):
+def save(folder, model, identity, step, input_identity_override=None):
     from safetensors.torch import save_file
 
     check_identity(identity)
+    if input_identity_override is not None:
+        if not isinstance(input_identity_override, dict):
+            raise ValueError("input_identity_override must be a valid input identity dict")
+        card_input = resolve_input_spec(input_identity_override).identity
+    elif getattr(model, "input_spec", None) is not None:
+        card_input = model.input_spec.identity
+    else:
+        card_input = input_identity()
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     weights = {name: tensor.detach().float().cpu().contiguous() for name, tensor in model.state_dict().items()}
@@ -242,7 +251,7 @@ def save(folder, model, identity, step):
         "model": MODEL,
         **{key: identity[key] for key in IDENTITY},
         "step": int(step),
-        "input": input_identity(),
+        "input": card_input,
         **model.config.to_dict(),
     }
     temporary = folder / "config.json.tmp"
@@ -255,8 +264,9 @@ def read(folder):
     card = json.loads(path.read_text(encoding="utf-8"))
     if card.get("format") != FORMAT or card.get("model") != MODEL:
         raise ValueError(f"{path} is not a {MODEL} checkpoint of format {FORMAT}")
-    if card.get("input") != input_identity():
-        raise ValueError(f"{path} reads {card.get('input')}, not {input_identity()}")
+    if not isinstance(card.get("input"), dict):
+        raise ValueError(f"{path} is missing a valid input identity")
+    resolve_input_spec(card["input"])
     check_identity(card)
     names = {f.name for f in fields(Config)}
     unknown = set(card) - names - {"format", "model", "step", "input", *IDENTITY}

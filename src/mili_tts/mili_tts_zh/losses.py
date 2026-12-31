@@ -1,4 +1,4 @@
-"""Training losses, deduplicated multi-resolution STFT/mel, cropped vocoder, BF16 AMP, cached gan_scale, fast channels_last critics, and Triton FP32 feature matching."""
+"""Training losses, deduplicated multi-resolution STFT/mel, cropped vocoder, BF16 AMP, async GPU gan_scale, fast channels_last critics, and static-shape CUDAGraph critics."""
 from contextlib import nullcontext
 import math
 
@@ -8,18 +8,7 @@ from torch.nn import functional as F
 from torch.nn.utils.parametrizations import weight_norm
 
 from .model import MiliTTS
-
-_COMPILED_FM_L1 = None
-
-
-def _get_compiled_fm_l1():
-    global _COMPILED_FM_L1
-    if _COMPILED_FM_L1 is None:
-        @torch.compile(dynamic=True)
-        def _fm_l1_one(fake_feat: torch.Tensor, real_feat: torch.Tensor) -> torch.Tensor:
-            return (fake_feat.float() - real_feat.float()).abs().mean()
-        _COMPILED_FM_L1 = _fm_l1_one
-    return _COMPILED_FM_L1
+from .text import SYMBOLS, VOICELESS_FRICATIVE_AFFRICATE_IDS
 
 WEIGHTS = {
     "duration": 1.0,
@@ -31,6 +20,7 @@ WEIGHTS = {
     "mel_head": 2.0,
     "stft": 2.0,
     "mel": 10.0,
+    "unvoiced_harmonic": 0.0,
 }
 SEMITONES = 12 / math.log(2)
 
@@ -216,18 +206,180 @@ def discriminator_loss_scores(real_scores, fake_scores):
     return sum((r.float() - 1).square().mean() + f.float().square().mean() for r, f in zip(real_scores, fake_scores)) / len(real_scores)
 
 
-def generator_gan_loss_fast(real_feats, fake_scores, fake_feats, use_compiled_fm: bool = True):
-    """Compute LSGAN adversarial loss and Triton-fused FP32-exact L1 feature matching loss."""
+def generator_gan_loss_fast(real_feats, fake_scores, fake_feats, use_compiled_fm: bool = False):
+    """Compute LSGAN adversarial loss and BF16-subtract / FP32-accumulated L1 feature matching loss."""
     adversarial = sum((s.float() - 1).square().mean() for s in fake_scores) / len(fake_scores)
-    if use_compiled_fm and fake_feats[0].is_cuda:
-        fm_one = _get_compiled_fm_l1()
-        matching = fake_feats[0].new_zeros((), dtype=torch.float32)
-        for r, f in zip(real_feats, fake_feats):
-            matching = matching + fm_one(f, r.detach())
-        matching = matching / len(fake_feats)
-    else:
-        matching = sum((f - r.detach()).abs().mean(dtype=torch.float32) for r, f in zip(real_feats, fake_feats)) / len(fake_feats)
+    matching = sum((f - r.detach()).abs().mean(dtype=torch.float32) for r, f in zip(real_feats, fake_feats)) / len(fake_feats)
     return adversarial, matching
+
+
+def run_critics_batched_d(
+    critics: Discriminators,
+    real: torch.Tensor,
+    fake_detached: torch.Tensor,
+    mags_r: list[torch.Tensor],
+    mags_f_det: list[torch.Tensor],
+    channels_last: bool = True,
+    inplace: bool = True,
+):
+    """Single batched D pass on cat([real, fake_detached]) halving weight_norm evaluations and kernel launches."""
+    n = real.shape[0]
+    wave_cat = torch.cat((real, fake_detached), dim=0)
+    mags_cat = [torch.cat((mr, mf), dim=0) for mr, mf in zip(mags_r, mags_f_det)]
+    scores_cat, feats_cat = run_critics_fast(critics, wave_cat, mags_cat, channels_last=channels_last, inplace=inplace)
+    d_loss = sum(
+        (s[:n].float() - 1).square().mean() + s[n:].float().square().mean()
+        for s in scores_cat
+    ) / len(scores_cat)
+    r_feats = [f[:n].detach() for f in feats_cat]
+    return d_loss, r_feats
+
+
+class CudaGraphCritics:
+    """Captures Critic D step (batched cat fwd+bwd+clip+fused AdamW) and Critic G step (fake fwd+FM+adv+dgan/dfake)
+    into native torch.cuda.CUDAGraphs for fixed crop batch shapes.
+
+    Enables torch.backends.cudnn.benchmark ONLY during static-shape warmup/capture and restores it immediately
+    so variable-length generator Conv1d layers never trigger cuDNN autotune stalls.
+    """
+
+    def __init__(
+        self,
+        critics: Discriminators,
+        critic_optimizer: torch.optim.Optimizer,
+        n_crops: int,
+        crop_samples: int,
+        feature_matching: float,
+        amp: str | None = "bf16",
+        grad_clip: float = 10.0,
+        support_d_every: bool = False,
+    ):
+        self.critics = critics
+        self.critic_optimizer = critic_optimizer
+        self.n_crops = int(n_crops)
+        self.crop_samples = int(crop_samples)
+        self.feature_matching = float(feature_matching)
+        self.amp = amp
+        self.grad_clip = float(grad_clip)
+        self.support_d_every = bool(support_d_every)
+        device = next(critics.parameters()).device
+        self.device = device
+        self.pool = torch.cuda.graph_pool_handle()
+
+        self.buf_real = torch.zeros(self.n_crops, self.crop_samples, device=device, dtype=torch.float32)
+        self.buf_fake_d = torch.zeros(self.n_crops, self.crop_samples, device=device, dtype=torch.float32)
+        self.buf_fake_g = torch.zeros(self.n_crops, self.crop_samples, device=device, dtype=torch.float32, requires_grad=True)
+
+        # Save initial weights/optimizer state so warmup capture steps do not perturb training step 0.
+        saved_weights = {k: v.detach().clone() for k, v in critics.state_dict().items()}
+        saved_opt = {
+            "state": {k: {sk: (sv.clone() if torch.is_tensor(sv) else sv) for sk, sv in v.items()} for k, v in critic_optimizer.state_dict()["state"].items()},
+            "param_groups": [dict(g) for g in critic_optimizer.state_dict()["param_groups"]],
+        }
+
+        prev_bench = torch.backends.cudnn.benchmark
+        torch.backends.cudnn.benchmark = True
+        try:
+            stream = torch.cuda.Stream(device=device)
+            stream.wait_stream(torch.cuda.current_stream(device))
+            with torch.cuda.stream(stream):
+                for _ in range(3):
+                    self._eager_d_step()
+                for _ in range(3):
+                    self._eager_g_step()
+            torch.cuda.current_stream(device).wait_stream(stream)
+            torch.cuda.synchronize(device)
+
+            self.g_d = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.g_d, pool=self.pool):
+                self.buf_d_loss, self.buf_r_feats = self._eager_d_step()
+
+            self.g_r_only = None
+            if self.support_d_every:
+                self.critics.requires_grad_(False)
+                self.g_r_only = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(self.g_r_only, pool=self.pool):
+                    with torch.no_grad():
+                        mags_r = precompute_mrd_mags(self.critics, self.buf_real)
+                        with autocast_ctx("cuda", self.amp):
+                            _, rf = run_critics_fast(self.critics, self.buf_real, mags_r, channels_last=True, inplace=True)
+                        for dst, src in zip(self.buf_r_feats, rf):
+                            dst.copy_(src)
+                self.critics.requires_grad_(True)
+
+            self.critics.requires_grad_(False)
+            self.g_g = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.g_g, pool=self.pool):
+                self.buf_adv, self.buf_fm, self.buf_gan, self.buf_fake_grad = self._eager_g_step_with_rfeats(self.buf_r_feats)
+            self.critics.requires_grad_(True)
+            torch.cuda.synchronize(device)
+        finally:
+            torch.backends.cudnn.benchmark = prev_bench
+
+        # Restore exact pre-capture critic weights & zero optimizer state tensors in-place so graph addresses stay valid.
+        with torch.no_grad():
+            for name, tensor in critics.state_dict().items():
+                tensor.copy_(saved_weights[name])
+            for param, pstate in critic_optimizer.state.items():
+                for sk, sv in pstate.items():
+                    if torch.is_tensor(sv):
+                        sv.zero_()
+            if saved_opt["state"]:
+                # If resuming from a non-empty critic optimizer state, copy saved state in-place.
+                critic_optimizer.load_state_dict(saved_opt)
+
+    def _eager_d_step(self):
+        self.critic_optimizer.zero_grad(set_to_none=False)
+        wave_cat = torch.cat((self.buf_real, self.buf_fake_d), dim=0)
+        mags_cat = precompute_mrd_mags(self.critics, wave_cat)
+        n = self.n_crops
+        with autocast_ctx("cuda", self.amp):
+            scores_cat, feats_cat = run_critics_fast(self.critics, wave_cat, mags_cat, channels_last=True, inplace=True)
+            d_loss = sum(
+                (s[:n].float() - 1).square().mean() + s[n:].float().square().mean()
+                for s in scores_cat
+            ) / len(scores_cat)
+        d_loss.backward()
+        nn.utils.clip_grad_norm_(self.critics.parameters(), self.grad_clip, error_if_nonfinite=False)
+        self.critic_optimizer.step()
+        r_feats = [f[:n].detach().clone() for f in feats_cat]
+        return d_loss.detach(), r_feats
+
+    def _eager_g_step(self):
+        with torch.no_grad():
+            mags_r = precompute_mrd_mags(self.critics, self.buf_real)
+            with autocast_ctx("cuda", self.amp):
+                _, r_feats = run_critics_fast(self.critics, self.buf_real, mags_r, channels_last=True, inplace=True)
+        self.critics.requires_grad_(False)
+        try:
+            return self._eager_g_step_with_rfeats([f.detach() for f in r_feats])
+        finally:
+            self.critics.requires_grad_(True)
+
+    def _eager_g_step_with_rfeats(self, r_feats):
+        mags_f = precompute_mrd_mags(self.critics, self.buf_fake_g)
+        with autocast_ctx("cuda", self.amp):
+            f_scores, f_feats = run_critics_fast(self.critics, self.buf_fake_g, mags_f, channels_last=True, inplace=True)
+            adv, fm = generator_gan_loss_fast(r_feats, f_scores, f_feats, use_compiled_fm=False)
+        gan = adv + self.feature_matching * fm
+        grad_fake = torch.autograd.grad(gan.float(), self.buf_fake_g)[0]
+        return adv.detach(), fm.detach(), gan.detach(), grad_fake.detach()
+
+    def matches(self, real: torch.Tensor) -> bool:
+        return real.is_cuda and real.shape == (self.n_crops, self.crop_samples)
+
+    def step(self, real: torch.Tensor, fake: torch.Tensor, update_d: bool = True):
+        self.buf_real.copy_(real)
+        if update_d:
+            self.buf_fake_d.copy_(fake.detach())
+            self.g_d.replay()
+        else:
+            if self.g_r_only is None:
+                raise RuntimeError("CudaGraphCritics initialized with support_d_every=False cannot skip D update")
+            self.g_r_only.replay()
+        self.buf_fake_g.detach().copy_(fake.detach())
+        self.g_g.replay()
+        return (self.buf_d_loss if update_d else None), self.buf_adv, self.buf_fm, self.buf_gan, self.buf_fake_grad
 
 
 def masked_std(value, mask):
@@ -253,7 +405,7 @@ def crop_vocoder_inputs(
     b, t_max, c = acoustic.shape
     device = acoustic.device
     crop_lengths = lengths.clamp(max=crop_frames)
-    s_max = int(crop_lengths.max().item())
+    s_max = min(t_max, int(crop_frames))
     if starts is None:
         max_start = (lengths - crop_lengths).clamp_min(0)
         starts = (torch.rand(b, device=device) * (max_start.float() + 1.0)).long().clamp(max=max_start)
@@ -280,12 +432,85 @@ def autocast_ctx(device_type: str, amp: str | None):
     return nullcontext()
 
 
+def build_unvoiced_harmonic_mask(
+    tokens: torch.Tensor,
+    durations: torch.Tensor,
+    voicing: torch.Tensor,
+    frame_lengths: torch.Tensor,
+    obstruent_tokens: torch.Tensor,
+    starts: torch.Tensor | None = None,
+    crop_lengths: torch.Tensor | None = None,
+    s_max: int | None = None,
+    precomputed: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+) -> torch.Tensor:
+    b, n = tokens.shape
+    t_max = voicing.shape[1]
+    device = tokens.device
+    if precomputed is not None:
+        frame, tok_idx, owned, offset = precomputed
+    else:
+        ends = durations.cumsum(1)
+        frame = torch.arange(t_max, device=device)[None, :].expand(b, t_max).contiguous()
+        tok_idx = torch.searchsorted(ends, frame, right=True).clamp(max=n - 1)
+        owned = durations.gather(1, tok_idx)
+        offset = frame - (ends.gather(1, tok_idx) - owned)
+    frame_tokens = tokens.gather(1, tok_idx)
+    fric_interior = obstruent_tokens[frame_tokens] & (offset >= 1) & (offset < owned - 1)
+    unvoiced_v = voicing < 0.5
+    full_mask = (unvoiced_v | fric_interior) & (frame < frame_lengths[:, None])
+    if starts is not None and crop_lengths is not None:
+        crop_s = int(s_max) if s_max is not None else int(crop_lengths.max().item())
+        frame_offsets = torch.arange(crop_s, device=device)[None, :]
+        frame_idx = (starts[:, None] + frame_offsets).clamp(max=t_max - 1)
+        return full_mask.gather(1, frame_idx) & (frame_offsets < crop_lengths[:, None])
+    return full_mask
+
+
+def unvoiced_harmonic_loss(
+    harmonic_wave: torch.Tensor,
+    target_wave: torch.Tensor,
+    unv_mask: torch.Tensor,
+    voc_lengths: torch.Tensor,
+    hop: int,
+) -> torch.Tensor:
+    with torch.amp.autocast(device_type=harmonic_wave.device.type, enabled=False):
+        b, s_max = unv_mask.shape
+        h_frames = harmonic_wave.float().reshape(b, s_max, hop)
+        harm_rms = (h_frames.square().mean(-1) + 1e-12).sqrt()
+        utt_rms = (target_wave.float().square().sum(1) / (voc_lengths * hop).clamp_min(1) + 1e-8).sqrt()
+        return masked_mean(harm_rms / (utt_rms[:, None] + 1e-4), unv_mask.float())
+
+
+EN_VOICELESS_FRICATIVE_AFFRICATES = ("F", "TH", "S", "SH", "HH", "CH")
+ZH_VOICELESS_FRICATIVE_AFFRICATES = ("f", "h", "x", "s", "sh", "q", "c", "ch")
+
+
+def default_unvoiced_obstruent_ids(input_spec) -> frozenset[int]:
+    """Return voiceless fricative/affricate symbol IDs for ZH, EN, or unified ZH+EN input_specs."""
+    sym_to_id = input_spec.symbol_to_id
+    ids: set[int] = set()
+    if "sh" in sym_to_id and "q" in sym_to_id:
+        ids.update(sym_to_id[s] for s in ZH_VOICELESS_FRICATIVE_AFFRICATES if s in sym_to_id)
+    if "SH" in sym_to_id and "TH" in sym_to_id:
+        ids.update(sym_to_id[s] for s in EN_VOICELESS_FRICATIVE_AFFRICATES if s in sym_to_id)
+    if ids:
+        return frozenset(ids)
+    return frozenset(i for i in VOICELESS_FRICATIVE_AFFRICATE_IDS if i < len(input_spec.symbols))
+
+
 class TrainingSystem(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, input_spec=None, unvoiced_obstruent_ids=None):
         super().__init__()
-        self.model = MiliTTS(config)
+        self.model = MiliTTS(config, input_spec=input_spec)
         self.mel_head = nn.Linear(config.channels, config.n_mels)
         self.spectral = SpectralLoss(config.sample_rate)
+        spec = self.model.input_spec
+        if unvoiced_obstruent_ids is None:
+            unvoiced_obstruent_ids = default_unvoiced_obstruent_ids(spec)
+        obstruents = torch.zeros(len(spec.symbols), dtype=torch.bool)
+        if unvoiced_obstruent_ids:
+            obstruents[sorted(unvoiced_obstruent_ids)] = True
+        self.register_buffer("unvoiced_obstruent_tokens", obstruents, persistent=False)
 
     def objective(
         self,
@@ -313,6 +538,7 @@ class TrainingSystem(nn.Module):
             duration = masked_mean((output[..., 0] - torch.log1p(batch["durations"].float())).square(), token_mask & present)
             pausable = token_mask & ~m.phone_tokens[batch["tokens"]]
             pause = masked_mean(F.binary_cross_entropy_with_logits(output[..., 1], present.float(), reduction="none"), pausable)
+            precomputed_align = None
             if skip_input_checks:
                 durations = batch["durations"]
                 lengths = batch["frame_lengths"]
@@ -320,8 +546,10 @@ class TrainingSystem(nn.Module):
                 ends = durations.cumsum(1)
                 frame = torch.arange(size, device=hidden.device)[None].expand(hidden.shape[0], size).contiguous()
                 idx = torch.searchsorted(ends, frame, right=True).clamp(max=durations.shape[1] - 1)
-                owned = durations.gather(1, idx).clamp_min(1)
-                offset = frame - (ends.gather(1, idx) - durations.gather(1, idx))
+                raw_owned = durations.gather(1, idx)
+                owned = raw_owned.clamp_min(1)
+                offset = frame - (ends.gather(1, idx) - raw_owned)
+                precomputed_align = (frame, idx, raw_owned, offset)
                 relative = (offset.to(hidden.dtype) + 0.5) / owned
                 features = torch.stack((relative, 1 - relative, torch.log1p(owned.to(hidden.dtype)) / 4), dim=-1)
                 frame_mask = frame < lengths[:, None]
@@ -339,7 +567,9 @@ class TrainingSystem(nn.Module):
             sung = frame_mask * target[..., 1] * trusted
             enough = (sung.sum(1) >= 10).float()
             predicted_spread, recorded_spread = masked_std(prediction[..., 0], sung), masked_std(target[..., 0], sung)
-            pitch_spread = masked_mean((predicted_spread - recorded_spread).abs(), enough)
+            # Symmetric std L1 + 1.5x asymmetric under-spread hinge prevents voiced log-F0 prosody collapse
+            under_spread = F.relu(recorded_spread - predicted_spread)
+            pitch_spread = masked_mean((predicted_spread - recorded_spread).abs() + 1.5 * under_spread, enough)
             voicing = masked_mean(F.binary_cross_entropy_with_logits(prediction[..., 1], target[..., 1], reduction="none"), frame_mask)
             energy = masked_mean((prediction[..., 2] - target[..., 2]).abs(), frame_mask)
             teacher = torch.rand(len(lengths), device=lengths.device) < teacher_probability
@@ -350,14 +580,42 @@ class TrainingSystem(nn.Module):
 
         # Vocoder and SpectralLoss always execute in FP32; optionally cropped to N aligned frames per utterance.
         if vocoder_crop_frames and vocoder_crop_frames > 0:
-            ac_in, f0_log_in, target_wave, voc_lengths, _ = crop_vocoder_inputs(
+            ac_in, f0_log_in, target_wave, voc_lengths, crop_starts = crop_vocoder_inputs(
                 acoustic, target[..., 0], batch["wave"], lengths, c.hop, vocoder_crop_frames
             )
         else:
-            ac_in, f0_log_in, target_wave, voc_lengths = acoustic, target[..., 0], batch["wave"], lengths
+            ac_in, f0_log_in, target_wave, voc_lengths, crop_starts = acoustic, target[..., 0], batch["wave"], lengths, None
 
         phase = 2 * math.pi * torch.rand(len(voc_lengths), device=voc_lengths.device) if random_phase else None
-        wave = m.vocoder(ac_in, m.frequency(f0_log_in), voc_lengths, phase=phase)
+        unv_weight = float(weights.get("unvoiced_harmonic", 0.0))
+        unv_share = None
+        if unv_weight > 0.0:
+            wave, harmonic_wave, noise_wave = m.vocoder(
+                ac_in, m.frequency(f0_log_in), voc_lengths, phase=phase, return_components=True
+            )
+            unv_mask = build_unvoiced_harmonic_mask(
+                batch["tokens"],
+                batch["durations"],
+                target[..., 1],
+                lengths,
+                self.unvoiced_obstruent_tokens,
+                starts=crop_starts,
+                crop_lengths=voc_lengths if crop_starts is not None else None,
+                s_max=ac_in.shape[1] if crop_starts is not None else None,
+                precomputed=precomputed_align,
+            )
+            unvoiced_harmonic = unvoiced_harmonic_loss(harmonic_wave, target_wave, unv_mask, voc_lengths, c.hop)
+            if compute_extra_metrics:
+                with torch.no_grad():
+                    b, s_max = unv_mask.shape
+                    mask_f = unv_mask.float()
+                    e_h = (harmonic_wave.float().reshape(b, s_max, c.hop).square().sum(-1) * mask_f).sum()
+                    e_n = (noise_wave.float().reshape(b, s_max, c.hop).square().sum(-1) * mask_f).sum()
+                    unv_share = e_h / (e_h + e_n + 1e-12)
+        else:
+            wave = m.vocoder(ac_in, m.frequency(f0_log_in), voc_lengths, phase=phase)
+            unvoiced_harmonic = wave.new_zeros(())
+
         stft, mel = self.spectral(wave, target_wave, voc_lengths * c.hop)
         terms = dict(
             duration=duration,
@@ -369,10 +627,13 @@ class TrainingSystem(nn.Module):
             mel_head=mel_head,
             stft=stft,
             mel=mel,
+            unvoiced_harmonic=unvoiced_harmonic,
         )
-        loss = sum(weights[name] * value for name, value in terms.items())
+        loss = sum(float(weights.get(name, 0.0)) * value for name, value in terms.items())
         with torch.no_grad():
             terms["base_loss"] = loss.detach()
+            if unv_share is not None:
+                terms["unvoiced_harmonic_share"] = unv_share
             if compute_extra_metrics:
                 with autocast_ctx(device_type, amp):
                     predicted = m.predict_durations(hidden, token_mask, batch["tokens"])
@@ -396,8 +657,8 @@ class TrainingSystem(nn.Module):
         }
 
 
-def crops(fake, real, lengths, size, count):
-    size = min(size, int(lengths.min()))
+def crops(fake, real, lengths, size, count, min_length: int | None = None):
+    size = min(size, min_length if min_length is not None else int(lengths.min()))
     start = (torch.rand(len(lengths), count, device=fake.device) * (lengths[:, None] - size + 1)).long()
     index = (start[..., None] + torch.arange(size, device=fake.device)).flatten(1)
     return fake.gather(1, index).view(-1, size), real.gather(1, index).view(-1, size), index
@@ -435,28 +696,37 @@ def set_learning_rates(optimizer, critic_optimizer, step, recipe):
     schedule = recipe.get("lr_schedule", "exp")
     total_steps = recipe.get("total_steps", 100000)
     min_lr_ratio = recipe.get("min_lr_ratio", 0.05)
+    base_lr = learning_rate(
+        step,
+        recipe["learning_rate"],
+        recipe["warmup"],
+        recipe["lr_half_life"],
+        start=start,
+        schedule=schedule,
+        total_steps=total_steps,
+        min_lr_ratio=min_lr_ratio,
+    )
     for group in optimizer.param_groups:
-        group["lr"] = learning_rate(
-            step,
-            recipe["learning_rate"],
-            recipe["warmup"],
-            recipe["lr_half_life"],
-            start=start,
-            schedule=schedule,
-            total_steps=total_steps,
-            min_lr_ratio=min_lr_ratio,
-        )
+        lr_val = base_lr * float(group.get("lr_mult", 1.0))
+        if torch.is_tensor(group["lr"]):
+            group["lr"].fill_(lr_val)
+        else:
+            group["lr"] = lr_val
+    critic_lr = learning_rate(
+        step,
+        recipe["learning_rate"],
+        1,
+        recipe["lr_half_life"],
+        start=start,
+        schedule=schedule,
+        total_steps=total_steps,
+        min_lr_ratio=min_lr_ratio,
+    )
     for group in critic_optimizer.param_groups:
-        group["lr"] = learning_rate(
-            step,
-            recipe["learning_rate"],
-            1,
-            recipe["lr_half_life"],
-            start=start,
-            schedule=schedule,
-            total_steps=total_steps,
-            min_lr_ratio=min_lr_ratio,
-        )
+        if torch.is_tensor(group["lr"]):
+            group["lr"].fill_(critic_lr)
+        else:
+            group["lr"] = critic_lr
 
 
 def gan_scale(reconstruction, gan, wave, index, step, recipe):
@@ -494,6 +764,8 @@ def optimize_step(
     gan_state: dict | None = None,
     compute_extra_metrics: bool = True,
     defer_metric_sync: bool = False,
+    check_finite: bool = True,
+    cudagraph_critics: CudaGraphCritics | None = None,
 ):
     weights = recipe["weights"]
     amp = recipe.get("amp")
@@ -501,7 +773,7 @@ def optimize_step(
     device_type = batch["tokens"].device.type
     fast_critics = bool(recipe.get("fast_critics", True)) and device_type == "cuda"
     d_every = max(1, int(recipe.get("d_every", 1)))
-    reuse_d_real = bool(recipe.get("reuse_d_real", False))
+    reuse_d_real = bool(recipe.get("reuse_d_real", True if fast_critics else False))
 
     set_learning_rates(optimizer, critic_optimizer, step, recipe)
     optimizer.zero_grad(set_to_none=True)
@@ -515,29 +787,77 @@ def optimize_step(
         skip_input_checks=fast_critics,
         compute_extra_metrics=compute_extra_metrics,
     )
-    if step >= recipe["gan_start"]:
+    if step >= recipe["gan_start"] and float(recipe.get("gan_ratio", 0.7)) > 0.0:
         wave = auxiliary["wave"]
+        min_frames = batch.get("min_frames")
+        min_wave_len = None
+        if min_frames is not None:
+            eff_min_frames = min(int(min_frames), crop_frames) if crop_frames > 0 else int(min_frames)
+            min_wave_len = eff_min_frames * system.model.config.hop
         fake, real, index = crops(
-            wave, auxiliary["target_wave"], auxiliary["wave_lengths"], recipe["crop_samples"], recipe["crops"]
+            wave,
+            auxiliary["target_wave"],
+            auxiliary["wave_lengths"],
+            recipe["crop_samples"],
+            recipe["crops"],
+            min_length=min_wave_len,
         )
-        if fast_critics:
+        update_d = ((step - recipe["gan_start"]) % d_every == 0)
+        every = max(1, int(recipe.get("gan_scale_every", 1)))
+        cached_raw = gan_state.get("scale") if gan_state is not None else None
+        cached_t = (
+            cached_raw.to(device=wave.device, dtype=torch.float32)
+            if torch.is_tensor(cached_raw)
+            else (wave.new_tensor(float(cached_raw), dtype=torch.float32) if cached_raw is not None else None)
+        )
+        last_s = gan_state.get("last_step") if gan_state is not None else None
+        need_scale = gan_state is None or every == 1 or cached_t is None or last_s is None or (step - last_s) >= every
+
+        if cudagraph_critics is not None and cudagraph_critics.matches(real):
+            d_loss, adversarial, matching, gan_val, grad_fake = cudagraph_critics.step(real, fake, update_d=update_d)
+            if need_scale:
+                g_gan_wave = torch.autograd.grad((fake * grad_fake).sum(), wave, retain_graph=True)[0]
+                g_rec_wave = torch.autograd.grad(auxiliary["reconstruction"].float(), wave, retain_graph=True)[0]
+                ramp = min(1.0, (step - recipe["gan_start"] + 1) / max(recipe["gan_ramp"], 1))
+                sc = (
+                    recipe["gan_ratio"]
+                    * ramp
+                    * g_rec_wave.gather(1, index).float().norm()
+                    / g_gan_wave.gather(1, index).float().norm().clamp_min(1e-12)
+                ).clamp(max=recipe["gan_scale_max"]).detach()
+                scale = sc if (cached_t is None or gan_state is None or every == 1) else (0.5 * sc + 0.5 * cached_t)
+                if gan_state is not None:
+                    gan_state["scale"] = scale.detach()
+                    gan_state["last_step"] = int(step)
+                logged_loss = (loss + scale * gan_val).detach()
+                (loss + (wave * (scale * g_gan_wave.detach())).sum()).backward()
+            else:
+                scale = cached_t
+                logged_loss = (loss + scale * gan_val).detach()
+                (loss + (fake * (scale * grad_fake)).sum()).backward()
+            if d_loss is not None:
+                metrics["discriminator"] = d_loss.detach()
+            metrics.update(adversarial=adversarial.detach(), feature_matching=matching.detach(), gan_scale=scale.detach())
+        elif fast_critics:
             mags_r = precompute_mrd_mags(critics, real)
             mags_f = precompute_mrd_mags(critics, fake)
             mags_f_det = [m.detach() for m in mags_f]
-            update_d = ((step - recipe["gan_start"]) % d_every == 0)
             d_loss = None
             d_real_feats = None
             if update_d:
                 critic_optimizer.zero_grad(set_to_none=True)
                 with autocast_ctx(device_type, amp):
-                    r_scores, r_feats = run_critics_fast(critics, real, mags_r, channels_last=True, inplace=True)
-                    f_scores, _ = run_critics_fast(critics, fake.detach(), mags_f_det, channels_last=True, inplace=True)
-                    d_loss = discriminator_loss_scores(r_scores, f_scores)
+                    if reuse_d_real:
+                        d_loss, d_real_feats = run_critics_batched_d(
+                            critics, real, fake.detach(), mags_r, mags_f_det, channels_last=True, inplace=True
+                        )
+                    else:
+                        r_scores, _ = run_critics_fast(critics, real, mags_r, channels_last=True, inplace=True)
+                        f_scores, _ = run_critics_fast(critics, fake.detach(), mags_f_det, channels_last=True, inplace=True)
+                        d_loss = discriminator_loss_scores(r_scores, f_scores)
                 d_loss.backward()
-                nn.utils.clip_grad_norm_(critics.parameters(), 10, error_if_nonfinite=True)
+                nn.utils.clip_grad_norm_(critics.parameters(), 10, error_if_nonfinite=check_finite)
                 critic_optimizer.step()
-                if reuse_d_real:
-                    d_real_feats = [f.detach() for f in r_feats]
 
             critics.requires_grad_(False)
             try:
@@ -548,13 +868,9 @@ def optimize_step(
                         with torch.no_grad():
                             _, real_feats = run_critics_fast(critics, real, mags_r, channels_last=True, inplace=True)
                     f_scores, f_feats = run_critics_fast(critics, fake, mags_f, channels_last=True, inplace=True)
-                    adversarial, matching = generator_gan_loss_fast(real_feats, f_scores, f_feats, use_compiled_fm=True)
+                    adversarial, matching = generator_gan_loss_fast(real_feats, f_scores, f_feats, use_compiled_fm=False)
                 gan = adversarial + recipe["feature_matching"] * matching
 
-                every = max(1, int(recipe.get("gan_scale_every", 1)))
-                cached = gan_state.get("scale") if gan_state is not None else None
-                last_s = gan_state.get("last_step") if gan_state is not None else None
-                need_scale = gan_state is None or every == 1 or cached is None or last_s is None or (step - last_s) >= every
                 if need_scale:
                     # Single critic backward: compute d(gan)/d(wave) once and free the critic graph immediately.
                     g_gan_wave = torch.autograd.grad(gan.float(), wave, retain_graph=False)[0]
@@ -565,17 +881,15 @@ def optimize_step(
                         * ramp
                         * g_rec_wave.gather(1, index).float().norm()
                         / g_gan_wave.gather(1, index).float().norm().clamp_min(1e-12)
-                    )
-                    fresh = float(sc.clamp(max=recipe["gan_scale_max"]).item())
-                    updated = fresh if (cached is None or gan_state is None or every == 1) else 0.5 * fresh + 0.5 * float(cached)
+                    ).clamp(max=recipe["gan_scale_max"]).detach()
+                    scale = sc if (cached_t is None or gan_state is None or every == 1) else (0.5 * sc + 0.5 * cached_t)
                     if gan_state is not None:
-                        gan_state["scale"] = updated
+                        gan_state["scale"] = scale.detach()
                         gan_state["last_step"] = int(step)
-                    scale = wave.new_tensor(updated, dtype=torch.float32)
                     logged_loss = (loss + scale * gan).detach()
-                    (loss + (wave * (updated * g_gan_wave.detach())).sum()).backward()
+                    (loss + (wave * (scale * g_gan_wave.detach())).sum()).backward()
                 else:
-                    scale = wave.new_tensor(float(cached), dtype=torch.float32)
+                    scale = cached_t
                     total = loss + scale * gan
                     logged_loss = total.detach()
                     total.backward()
@@ -590,7 +904,7 @@ def optimize_step(
             with autocast_ctx(device_type, amp):
                 d_loss = discriminator_loss(critics(real), critics(fake.detach()))
             d_loss.backward()
-            nn.utils.clip_grad_norm_(critics.parameters(), 10, error_if_nonfinite=True)
+            nn.utils.clip_grad_norm_(critics.parameters(), 10, error_if_nonfinite=check_finite)
             critic_optimizer.step()
             critics.requires_grad_(False)
             try:
@@ -610,7 +924,8 @@ def optimize_step(
         logged_loss = loss.detach()
         loss.backward()
 
-    grad = nn.utils.clip_grad_norm_(system.parameters(), recipe["grad_clip"], error_if_nonfinite=True)
+    trainable = [p for p in system.parameters() if p.requires_grad]
+    grad = nn.utils.clip_grad_norm_(trainable, recipe["grad_clip"], error_if_nonfinite=check_finite)
     optimizer.step()
     if defer_metric_sync:
         out = {k: v.detach() for k, v in metrics.items()}
@@ -651,7 +966,7 @@ def accumulate_step(system, critics, optimizer, critic_optimizer, parts, step, r
     if crop_frames > 0:
         min_seg_frames = min(min_seg_frames, crop_frames)
     crop = min(recipe["crop_samples"], min_seg_frames * hop)
-    adversarial_phase = step >= recipe["gan_start"]
+    adversarial_phase = step >= recipe["gan_start"] and float(recipe.get("gan_ratio", 0.7)) > 0.0
     totals = {}
     for part_idx, part in enumerate(parts):
         share, count = int(part["frame_lengths"].sum()) / frames, len(part["frame_lengths"]) / utterances
@@ -689,6 +1004,7 @@ def accumulate_step(system, critics, optimizer, critic_optimizer, parts, step, r
     if adversarial_phase:
         nn.utils.clip_grad_norm_(critics.parameters(), 10, error_if_nonfinite=True)
         critic_optimizer.step()
-    grad = nn.utils.clip_grad_norm_(system.parameters(), recipe["grad_clip"], error_if_nonfinite=True)
+    trainable = [p for p in system.parameters() if p.requires_grad]
+    grad = nn.utils.clip_grad_norm_(trainable, recipe["grad_clip"], error_if_nonfinite=True)
     optimizer.step()
     return {**totals, "grad_norm": float(grad), "frames": frames, "utterances": utterances}

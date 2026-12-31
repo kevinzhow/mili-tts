@@ -1,6 +1,6 @@
 """Mandarin zh-l1-1 training, alignment, and GGUF export package for mili-tts."""
 from .config import Config, load, read, save
-from .infer import speak, synthesize, utterance
+from .infer import CALIBRATED_DEFAULT_SPEEDS, detect_language, resolve_speed, speak, synthesize, utterance
 from .model import MiliTTS, UtteranceTooLong
 from .text import (
     DEVOICE,
@@ -18,6 +18,7 @@ from .text import (
 )
 
 __all__ = [
+    "CALIBRATED_DEFAULT_SPEEDS",
     "MiliTTS",
     "Config",
     "DEVOICE",
@@ -31,10 +32,12 @@ __all__ = [
     "SYMBOL_TO_ID",
     "UtteranceTooLong",
     "ZhFrontendClient",
+    "detect_language",
     "identity",
     "load",
     "model_input",
     "read",
+    "resolve_speed",
     "save",
     "speak",
     "synthesize",

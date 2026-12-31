@@ -18,6 +18,11 @@ The weights are at [kevinzhow/mili-tts](https://huggingface.co/kevinzhow/mili-tt
 
 中文简介：`mili-tts` 是一个面向端侧的轻量级中文语音合成系统。它包括零外部依赖的纯 Rust 中文前端 `zh_frontend`、可选的 `2.0 MB` 多音字与停顿模型 `mili-yomi-zh`，以及三个声音：苏晴、林溪（女声）和陆川（男声），每个声音是一个 `5.1 MB`（`Q8_0`）的模型文件。在浏览器里单线程合成约为实时的 `30` 倍（Ryzen 7 8845HS，支持 relaxed SIMD 的浏览器）。代码、模型和声音都以 Apache-2.0 许可开放，可以商用。
 
+
+> **`v0.3.0` (2026-12-31) — First public ZH-EN Bilingual (`zh-en-l1-1`) Frozen Trunk + `126 KiB` `.film.gguf` Release**: One shared `5.07 MB` (`4.83 MiB`) `Q8_0` frozen bilingual trunk plus three `126 KiB` Rust `.film.gguf` voice adapters (`suqing`, `linxi`, and male `luchuan` — `5.45 MB` total for all three voices, `0.043 ms` bit-exact in-memory hot-swap, `16.8–17.7×` real time on 1 CPU core), blind-tested colon/enumeration pause fix (`：`/`:` → `…`), calibrated per-language default speeds (`zh=0.98`, `en=0.92`, `cs=0.95`), and uniform `-18.8 LUFS` loudness alignment across all three voices. See [`kevinzhow/mili-tts@v0.3.0`](https://huggingface.co/kevinzhow/mili-tts/tree/v0.3.0) (`mili-tts-zh-en/`).
+>
+> *Note on raw PCM peaks (`luchuan`):* All three voices are aligned to `-18.8 LUFS`. Raw synthesis output on `luchuan` can occasionally reach `~1.06` peak before the runtime's `limit_peak` (`0.99`) pass; callers reading raw un-limited float PCM directly should apply peak limiting or `-1 dB` headroom.
+
 ## Benchmarks
 
 The CPP test set asks for the reading of one polyphone in each of 10,254 sentences. For the voices, a speech recognizer listened to the 2,420 Mandarin sentences of Seed-TTS-eval as synthesized, and its transcript was compared with the text. The speed is that of reading and speech together, on one thread of a Ryzen 7 8845HS.
