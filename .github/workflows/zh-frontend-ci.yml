@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "zh_frontend/**"
+      - "en_frontend/**"
       - "scripts/verify_zh_frontend_z3.py"
       - "scripts/audit_polyphone_diff.py"
       - ".github/workflows/zh-frontend-ci.yml"
@@ -11,6 +12,7 @@ on:
     branches: [main]
     paths:
       - "zh_frontend/**"
+      - "en_frontend/**"
       - "scripts/verify_zh_frontend_z3.py"
       - "scripts/audit_polyphone_diff.py"
       - ".github/workflows/zh-frontend-ci.yml"
@@ -42,10 +44,16 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: zh_frontend
+          workspaces: |
+            zh_frontend
+            en_frontend
 
       - name: Run Rust unit & integration tests (incl. TN×tone matrix and multi-occurrence guard)
         working-directory: zh_frontend
+        run: cargo test --all-targets
+
+      - name: Run en_frontend Rust unit & integration tests
+        working-directory: en_frontend
         run: cargo test --all-targets
 
       - name: Build release zh-frontend binary

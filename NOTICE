@@ -25,7 +25,15 @@ Upstream and third-party notices:
    - BYVoid/OpenCC TSCharacters and TSPhrases (Apache License 2.0)
      https://github.com/BYVoid/OpenCC
 
-3. Open training corpora, alignment tools, and teacher resources:
+3. American English pronunciation lexicon and letter-to-sound rules bundled in
+   en_frontend (see en_frontend/NOTICE for full BSD-2-Clause text):
+   - CMU Pronouncing Dictionary (`cmudict.dict`, BSD-2-Clause License,
+     Copyright 1993-2015 Carnegie Mellon University)
+     https://github.com/cmusphinx/cmudict
+   - Rule-based English letter-to-sound fallback inspired by public-domain
+     U.S. Naval Research Laboratory Elovitz et al. (1976) rules (NRL Report 7948)
+
+4. Open training corpora, alignment tools, and teacher resources:
    - AISHELL-3 Mandarin multi-speaker speech corpus (OpenSLR SLR93, Apache License 2.0)
      https://www.openslr.org/93/
    - Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign and Qwen/Qwen3-TTS-12Hz-1.7B-Base
