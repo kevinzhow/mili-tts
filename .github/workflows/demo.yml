@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The v0.3.0 revision of huggingface.co/kevinzhow/mili-tts the page serves. The checksums below belong to it.
-  WEIGHTS: 6d4e1f443b9e8e762a430b7d6dac861c8eda28a0
+  # The v0.3.1 revision of huggingface.co/kevinzhow/mili-tts the page serves. The checksums below belong to it.
+  WEIGHTS: 0ec52ade9702862e980d4bb3e08169532c56e899
   WASM_BINDGEN: 0.2.130
 
 jobs:
@@ -39,7 +39,7 @@ jobs:
           echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
-      - name: Download the v0.3.0 weights
+      - name: Download the v0.3.1 weights
         working-directory: ${{ runner.temp }}
         run: |
           for file in \
@@ -55,7 +55,7 @@ jobs:
           7d906c8c849f80d1bec8a5b61e368c3bcbd0ac3d2d1cdcf8dfcf5fe550d3b5a6  mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf
           0bda8bbb64a0ef5a8d24eca13f08332145273f5da3faa57625a42e9263547c08  mili-tts-zh-en-v0.3.0-suqing-pn1p0-q8_0.film.gguf
           7165b0314f631c36df56e6b89367e212087c939e13638d444d749d0fd1bae85b  mili-tts-zh-en-v0.3.0-linxi-pn1p0-q8_0.film.gguf
-          0fd553d327c2944d57fd3b1ca8b730f81bcd32d1cc9612bdea3ac2d993f74e50  mili-tts-zh-en-v0.3.0-luchuan-pn1p0-q8_0.film.gguf
+          6e58988e787758a763e47332b47d80ca2c78d8492eabbaed4d6e4835bc118df6  mili-tts-zh-en-v0.3.0-luchuan-pn1p0-q8_0.film.gguf
           SUMS
       - name: Build the page
         run: |
