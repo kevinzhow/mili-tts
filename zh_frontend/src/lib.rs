@@ -1028,4 +1028,32 @@ mod tests {
         assert_eq!(fe.frontend("得到").pinyin, vec!["de2", "dao4"]);
         assert_eq!(fe.frontend("得意").pinyin, vec!["de2", "yi4"]);
     }
+
+    #[test]
+    fn colon_emits_ellipsis_symbol_while_enum_comma_stays_break2_and_semicolon_stays_comma() {
+        let fe = ZhFrontend::new();
+        let out = fe.frontend("要点：水星、金星；地球。");
+        let puncts: Vec<&str> = out
+            .symbols
+            .iter()
+            .map(String::as_str)
+            .filter(|s| matches!(*s, "…" | "#2" | "," | "."))
+            .collect();
+        assert_eq!(puncts, vec!["…", "#2", ",", "."]);
+        assert_eq!(fe.symbol_id("…"), Some(12));
+        assert_eq!(fe.symbol_id("#2"), Some(6));
+        assert_eq!(fe.symbol_id(","), Some(7));
+
+        let ascii_colon = fe.frontend("注意:第一、第二。");
+        let ascii_puncts: Vec<&str> = ascii_colon
+            .symbols
+            .iter()
+            .map(String::as_str)
+            .filter(|s| matches!(*s, "…" | "#2" | "."))
+            .collect();
+        assert_eq!(ascii_puncts, vec!["…", "#2", "."]);
+
+        let time_ratio = fe.frontend("12:30比分3:2。");
+        assert!(!time_ratio.symbols.iter().any(|s| s == "…"));
+    }
 }

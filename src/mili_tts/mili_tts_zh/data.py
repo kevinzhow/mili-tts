@@ -1,4 +1,4 @@
-"""Training data: 24 kHz acoustic feature files joined with zh-l1-1 annotations.
+"""Training data: 24 kHz acoustic feature files joined with zh-l1-1 or en-l1-1 annotations.
 
 Uses a bounded LRU cache with int16-compressed waveforms + multi-worker pinned-memory DataLoader
 so 90k+ AISHELL-3 clips train cleanly under 4 GiB RAM without unbounded preload OOM.
@@ -12,7 +12,7 @@ import torch
 from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Sampler
 
-from .text import PHONE_IDS, PITCH_VALUES, SYMBOLS, VOWEL_IDS, annotation_identity
+from .input_spec import resolve_input_spec
 
 INT16_SCALE = 32767.0
 
@@ -44,7 +44,7 @@ def feature_root(annotations):
 
 
 class AnnotatedDataset:
-    def __init__(self, manifest, config, cache_max_items: int = 2048):
+    def __init__(self, manifest, config, cache_max_items: int = 2048, compact_wave: bool = False):
         self.manifest = Path(manifest)
         metadata_path = self.manifest.parent / "annotations.json"
         if not metadata_path.exists():
@@ -60,13 +60,17 @@ class AnnotatedDataset:
         self.config = config
         if not self.rows:
             raise ValueError("empty dataset")
-        expected_input = annotation_identity()
+        self.input_spec = resolve_input_spec((metadata.get("identity") or {}).get("input"))
+        expected_input = self.input_spec.identity
         self.voice_to_id = {v: i for i, v in enumerate(config.voices)}
         for row in self.rows:
             if "durations" not in row:
                 raise ValueError(f"manifest row without durations: {row.get('id')}")
             if row.get("input") != expected_input:
-                raise ValueError(f"tokens of {row.get('id')} do not match zh-l1-1 (72 symbols, pitch_values=6)")
+                raise ValueError(
+                    f"tokens of {row.get('id')} do not match {self.input_spec.layout} "
+                    f"({len(self.input_spec.symbols)} symbols, pitch_values={self.input_spec.pitch_values})"
+                )
             if row.get("acoustic") != config.acoustic_fingerprint:
                 raise ValueError("acoustic feature settings differ from this configuration")
             if row.get("annotation") != self.annotation:
@@ -75,31 +79,43 @@ class AnnotatedDataset:
                 raise ValueError(f"token/duration length mismatch: {row['id']}")
             if sum(row["durations"]) != row["frames"] or min(row["durations"]) < 0:
                 raise ValueError(f"durations do not cover the frames exactly: {row['id']}")
-            if any(d < 1 for t, d in zip(row["tokens"], row["durations"]) if t in PHONE_IDS):
+            if any(d < 1 for t, d in zip(row["tokens"], row["durations"]) if t in self.input_spec.phone_ids):
                 raise ValueError(f"phoneme without frames: {row['id']}")
             if not 0 < len(row["tokens"]) <= config.max_tokens or not 0 < row["frames"] <= config.max_frames:
                 raise ValueError(f"utterance exceeds model limits: {row['id']}")
-            if max(row["tokens"]) >= len(SYMBOLS) or min(row["tokens"]) < 1 or row["speaker"] not in self.voice_to_id:
+            if max(row["tokens"]) >= len(self.input_spec.symbols) or min(row["tokens"]) < 1 or row["speaker"] not in self.voice_to_id:
                 raise ValueError(f"invalid token or voice: {row['id']}")
-            if max(row["stress"]) >= PITCH_VALUES or min(row["stress"]) < 0:
-                raise ValueError(f"tone out of range 0..{PITCH_VALUES - 1}: {row['id']}")
+            if max(row["stress"]) >= self.input_spec.pitch_values or min(row["stress"]) < 0:
+                raise ValueError(f"pitch/stress out of range 0..{self.input_spec.pitch_values - 1}: {row['id']}")
         ids = [r["id"] for r in self.rows]
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate IDs in manifest")
         self.lengths = [r["frames"] for r in self.rows]
         self.cache_max_items = max(0, int(cache_max_items))
+        self.compact_wave = bool(compact_wave)
         self._cache: OrderedDict[int, dict] = OrderedDict()
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["_cache"] = OrderedDict()
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        if not isinstance(getattr(self, "_cache", None), OrderedDict):
+            self._cache = OrderedDict()
 
     def __len__(self):
         return len(self.rows)
 
     def _unpack_cached(self, entry: dict) -> dict:
+        wave = entry["wave_i16"] if self.compact_wave else (entry["wave_i16"].float() * (1.0 / INT16_SCALE))
         return {
             "tokens": entry["tokens"],
             "stress": entry["stress"],
             "durations": entry["durations"],
             "voice": entry["voice"],
-            "wave": entry["wave_i16"].float() * (1.0 / INT16_SCALE),
+            "wave": wave,
             "mel": entry["mel"].float(),
             "prosody": entry["prosody"],
             "pitch_trusted": entry["pitch_trusted"],
@@ -123,7 +139,7 @@ class AnnotatedDataset:
             raise ValueError("non-finite features")
         pitch, trusted = continuous_pitch(stored["prosody"][:, 0], stored["prosody"][:, 1])
         vowel = torch.repeat_interleave(
-            torch.tensor([tok in VOWEL_IDS for tok in row["tokens"]]),
+            torch.tensor([tok in self.input_spec.vowel_ids for tok in row["tokens"]]),
             torch.tensor(row["durations"]),
         )
         voiced = torch.maximum(stored["prosody"][:, 1], vowel.to(stored["prosody"].dtype))
@@ -157,12 +173,15 @@ class AnnotatedDataset:
             if len(self._cache) > self.cache_max_items:
                 self._cache.popitem(last=False)
 
+        if self.compact_wave and wave_i16 is None:
+            wave_i16 = torch.clamp(torch.round(wave_f32 * INT16_SCALE), -32768, 32767).to(torch.int16)
+
         return {
             "tokens": tokens_t,
             "stress": stress_t,
             "durations": durations_t,
             "voice": voice_id,
-            "wave": wave_f32,
+            "wave": wave_i16 if self.compact_wave else wave_f32,
             "mel": stored["mel"].float(),
             "prosody": prosody,
             "pitch_trusted": trusted,
@@ -175,7 +194,9 @@ def collate(items, device="cpu"):
         for key in ("tokens", "stress", "durations", "mel", "prosody", "pitch_trusted", "wave")
     }
     batch["token_lengths"] = torch.tensor([x["tokens"].numel() for x in items], dtype=torch.long)
-    batch["frame_lengths"] = torch.tensor([x["mel"].shape[0] for x in items], dtype=torch.long)
+    frame_lens = [x["mel"].shape[0] for x in items]
+    batch["frame_lengths"] = torch.tensor(frame_lens, dtype=torch.long)
+    batch["min_frames"] = min(frame_lens)
     batch["voices"] = torch.tensor([x["voice"] for x in items], dtype=torch.long)
     if str(device) != "cpu":
         batch = to_device(batch, device)
@@ -187,7 +208,81 @@ def collate_cpu(items):
 
 
 def to_device(batch: dict, device, non_blocking: bool = False) -> dict:
-    return {k: v.to(device, non_blocking=non_blocking) for k, v in batch.items()}
+    out = {k: (v.to(device, non_blocking=non_blocking) if torch.is_tensor(v) else v) for k, v in batch.items()}
+    wave = out.get("wave")
+    if torch.is_tensor(wave) and wave.dtype == torch.int16:
+        out["wave"] = wave.float() * (1.0 / INT16_SCALE)
+    return out
+
+
+class CudaPrefetcher:
+    """Overlaps pinned-CPU -> GPU H2D copies and int16 waveform unpacking on a dedicated CUDA stream."""
+
+    def __init__(self, loader_iter, device):
+        self.loader_iter = loader_iter
+        self.device = device
+        self.cuda = str(device).startswith("cuda") and torch.cuda.is_available()
+        self.stream = torch.cuda.Stream(device=device) if self.cuda else None
+        self._next_batch = None
+        if self.cuda:
+            self._preload()
+
+    def _preload(self):
+        try:
+            batch_cpu = next(self.loader_iter)
+        except StopIteration:
+            self._next_batch = None
+            return
+        with torch.cuda.stream(self.stream):
+            self._next_batch = to_device(batch_cpu, self.device, non_blocking=True)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if not self.cuda:
+            return to_device(next(self.loader_iter), self.device, non_blocking=False)
+        if self._next_batch is None:
+            raise StopIteration
+        torch.cuda.current_stream(self.device).wait_stream(self.stream)
+        current = self._next_batch
+        for value in current.values():
+            if torch.is_tensor(value):
+                value.record_stream(torch.cuda.current_stream(self.device))
+        self._preload()
+        return current
+
+
+class FixedBatchBucketSampler:
+    """Length-bucketed sampler yielding exact fixed-size B batches (drop_last=True) for static-shape CUDAGraphs."""
+
+    def __init__(self, lengths, batch_size: int, seed: int, pool: int | None = None):
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be positive, got {batch_size}")
+        self.lengths = lengths
+        self.batch_size = int(batch_size)
+        default_pool = max(self.batch_size * 32, 2048)
+        self.pool = max(self.batch_size, int(pool) if pool is not None else min(default_pool, max(len(lengths), self.batch_size)))
+        self.generator = torch.Generator().manual_seed(seed)
+        self.pending: list[list[int]] = []
+
+    def next(self) -> list[int]:
+        if not self.pending:
+            indices = sorted(
+                torch.randint(len(self.lengths), (self.pool,), generator=self.generator).tolist(),
+                key=lambda i: self.lengths[i],
+            )
+            n_full = max(1, len(indices) // self.batch_size)
+            batches = [indices[i * self.batch_size : (i + 1) * self.batch_size] for i in range(n_full)]
+            self.pending = [batches[i] for i in torch.randperm(len(batches), generator=self.generator).tolist()]
+        return self.pending.pop()
+
+    def state(self):
+        return {"generator": self.generator.get_state(), "pending": [list(b) for b in self.pending]}
+
+    def load_state(self, state):
+        self.generator.set_state(state["generator"].cpu())
+        self.pending = [list(b) for b in state["pending"]]
 
 
 class BucketSampler:

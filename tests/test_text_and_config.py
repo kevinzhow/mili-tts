@@ -81,3 +81,46 @@ def test_config_enforces_power_of_two_fft_and_harmonic_limit():
         Config(voices=("spk1",), synth_fft=960, synth_hop=240)
     with pytest.raises(ValueError, match="power of 2"):
         Config(voices=("spk1",), n_fft=960)
+
+
+def test_calibrated_default_speeds_and_override(monkeypatch):
+    from mili_tts.mili_tts_zh import infer
+
+    assert infer.CALIBRATED_DEFAULT_SPEEDS == {"zh": 0.98, "en": 0.92, "cs": 0.95}
+    assert infer.detect_language("今天天气很好。") == "zh"
+    assert infer.detect_language("Good morning, how are you?") == "en"
+    assert infer.detect_language("这个 audio pipeline 的 latency 很低。") == "cs"
+    assert infer.resolve_speed(None, text="今天天气很好。") == pytest.approx(0.98)
+    assert infer.resolve_speed(None, text="Good morning!") == pytest.approx(0.92)
+    assert infer.resolve_speed(None, text="测试 API 接口") == pytest.approx(0.95)
+    assert infer.resolve_speed(None, language="en") == pytest.approx(0.92)
+    assert infer.resolve_speed(None, language="zh") == pytest.approx(0.98)
+    assert infer.resolve_speed(None, language="cs") == pytest.approx(0.95)
+    # Explicit override always wins over calibrated defaults
+    assert infer.resolve_speed(1.15, text="Good morning!") == pytest.approx(1.15)
+    assert infer.resolve_speed(1.0, language="en") == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="unknown language"):
+        infer.resolve_speed(None, language="fr")
+
+    # Verify speak() routes calibrated default speed and explicit override to utterance()
+    import torch
+
+    recorded_speeds = []
+
+    class DummyFrontend:
+        def read(self, piece):
+            return (["<bos>", "n", "i", "<eos>"], [0, 0, 3, 0])
+
+    class DummyModel:
+        config = Config(voices=("suqing",))
+
+    def fake_utterance(model, ids, stress, voice, speed=1.0, *args, **kwargs):
+        recorded_speeds.append(speed)
+        return torch.zeros(256), {}
+
+    monkeypatch.setattr(infer, "utterance", fake_utterance)
+    infer.speak(DummyModel(), DummyFrontend(), "你好。", "suqing")
+    infer.speak(DummyModel(), DummyFrontend(), "Hello world.", "suqing")
+    infer.speak(DummyModel(), DummyFrontend(), "你好 world。", "suqing")
+    infer.speak(DummyModel(), DummyFrontend(), "Hello world.", "suqing", speed=1.2)
+    assert recorded_speeds == pytest.approx([0.98, 0.92, 0.95, 1.2])

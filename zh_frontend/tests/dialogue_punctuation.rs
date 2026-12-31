@@ -1,4 +1,6 @@
-use zh_frontend::{align_durations, align_sentence_durations, symbols, TextSpan, TimedSegment, ZhFrontend};
+#[cfg(feature = "neural-yomi")]
+use zh_frontend::align_sentence_durations;
+use zh_frontend::{align_durations, symbols, TextSpan, TimedSegment, ZhFrontend};
 
 fn verify_spans_monotonic_and_exact(text: &str, symbol_spans: &[Option<TextSpan>], symbols_vec: &[String]) -> Vec<TimedSegment> {
     assert_eq!(symbol_spans.len(), symbols_vec.len());
@@ -39,7 +41,7 @@ fn verify_spans_monotonic_and_exact(text: &str, symbol_spans: &[Option<TextSpan>
 }
 
 #[test]
-fn semicolon_maps_to_comma_while_dunhao_and_colon_stay_pause() {
+fn semicolon_maps_to_comma_dunhao_stays_pause_and_colon_maps_to_ellipsis() {
     let fe = ZhFrontend::new();
 
     for text in ["我喜欢看书；他也喜欢。", "我喜欢看书;他也喜欢。"] {
@@ -62,19 +64,38 @@ fn semicolon_maps_to_comma_while_dunhao_and_colon_stay_pause() {
         );
     }
 
-    for text in ["苹果、香蕉和橘子。", "他说：你好。", "时间:明天。"] {
+    let dunhao = "苹果、香蕉和橘子。";
+    let out_dunhao = fe.frontend(dunhao);
+    assert!(
+        out_dunhao.symbols.iter().any(|s| s == "#2"),
+        "expected `#2` for {dunhao:?}, got {:?}",
+        out_dunhao.symbols
+    );
+    assert!(
+        !out_dunhao.symbols.iter().any(|s| s == ","),
+        "did not expect `,` for {dunhao:?}, got {:?}",
+        out_dunhao.symbols
+    );
+    verify_spans_monotonic_and_exact(dunhao, &out_dunhao.symbol_spans, &out_dunhao.symbols);
+
+    for text in ["他说：你好。", "时间:明天。"] {
         let out = fe.frontend(text);
         assert!(
-            out.symbols.iter().any(|s| s == "#2"),
-            "expected `#2` for {text:?}, got {:?}",
+            out.symbols.iter().any(|s| s == "…"),
+            "expected `…` for colon in {text:?}, got {:?}",
             out.symbols
         );
         assert!(
-            !out.symbols.iter().any(|s| s == ","),
-            "did not expect `,` for {text:?}, got {:?}",
+            !out.symbols.iter().any(|s| s == "#2" || s == ","),
+            "colon should map to `…`, not `#2`/`,`, in {text:?}: {:?}",
             out.symbols
         );
-        verify_spans_monotonic_and_exact(text, &out.symbol_spans, &out.symbols);
+        let segs = verify_spans_monotonic_and_exact(text, &out.symbol_spans, &out.symbols);
+        let punct_char = if text.contains('：') { "：" } else { ":" };
+        assert!(
+            segs.iter().any(|s| s.text == punct_char),
+            "expected colon span in {text:?}: {segs:?}"
+        );
     }
 }
 
