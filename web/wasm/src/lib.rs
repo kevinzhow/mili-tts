@@ -1,14 +1,21 @@
-//! Text to 24 kHz Mandarin speech in one WebAssembly module: `zh_frontend`, `mili-yomi-zh` and the voice model.
+//! Bilingual ZH-EN text-to-24 kHz speech in one WebAssembly module:
+//! `zh_frontend` + `en_frontend` + `mili-yomi-zh`, one frozen `zh-en-l1-1` trunk,
+//! and hot-swappable `126 KiB` `.film.gguf` voice adapters.
+
+pub mod bilingual;
 
 use std::collections::HashMap;
 
 use chibi_core::memory;
+use chibi_tts::film::FilmAdapter;
 use chibi_tts::model::{Model, Options};
+use en_frontend::EnFrontend;
 use wasm_bindgen::prelude::*;
 use zh_frontend::{MiliYomiZh, ZhFrontend};
 
-/// Longest sentence, in characters, given to the voice model at once.
-const MAX_CHARS: usize = 60;
+use crate::bilingual::{BilingualSentence, read_sentences};
+
+pub const PEAK_LIMIT: f32 = 0.99;
 
 fn error(message: impl AsRef<str>) -> JsError {
     JsError::new(message.as_ref())
@@ -27,12 +34,33 @@ pub fn resolve_symbol_ids(symbols_to_id: &HashMap<String, usize>, symbols: &[Str
         .collect()
 }
 
-struct LoadedVoice {
+/// Verifies every sample is finite and scales down only when peak exceeds `PEAK_LIMIT` (`0.99`).
+pub fn limit_peak(audio: &mut [f32]) -> Result<(), String> {
+    let mut loudest = 0.0f32;
+    for &sample in audio.iter() {
+        if !sample.is_finite() {
+            return Err("synthesized audio contained a non-finite sample".to_string());
+        }
+        let abs = sample.abs();
+        if abs > loudest {
+            loudest = abs;
+        }
+    }
+    if loudest > PEAK_LIMIT {
+        let scale = PEAK_LIMIT / loudest;
+        for sample in audio.iter_mut() {
+            *sample *= scale;
+        }
+    }
+    Ok(())
+}
+
+struct LoadedTrunk {
     model: Model<'static>,
     symbols_to_id: HashMap<String, usize>,
 }
 
-impl LoadedVoice {
+impl LoadedTrunk {
     fn from_model(model: Model<'static>) -> Self {
         let symbols_to_id = build_symbols_to_id(&model.config.symbols);
         Self { model, symbols_to_id }
@@ -66,9 +94,11 @@ impl Speech {
 
 #[wasm_bindgen]
 pub struct Mili {
-    frontend: ZhFrontend,
+    zh_frontend: ZhFrontend,
+    en_frontend: EnFrontend,
     yomi: Option<MiliYomiZh>,
-    voices: Vec<LoadedVoice>,
+    trunk: Option<LoadedTrunk>,
+    adapters: Vec<FilmAdapter<'static>>,
 }
 
 impl Default for Mili {
@@ -77,120 +107,358 @@ impl Default for Mili {
     }
 }
 
+impl Mili {
+    /// Pure Rust helper usable on native targets without `JsError` traps.
+    pub fn load_yomi_bytes(&mut self, gguf: &[u8]) -> Result<(), String> {
+        self.yomi = Some(MiliYomiZh::from_bytes(gguf)?);
+        Ok(())
+    }
+
+    pub fn load_trunk_static(&mut self, bytes: &'static [u8]) -> Result<(), String> {
+        let file = chibi_core::gguf::read(bytes)?;
+        let model = Model::new(&file)?;
+        self.trunk = Some(LoadedTrunk::from_model(model));
+        Ok(())
+    }
+
+    pub fn load_adapter_static(&mut self, bytes: &'static [u8]) -> Result<usize, String> {
+        let trunk = self.trunk.as_ref().ok_or_else(|| "call load_trunk first".to_string())?;
+        let file = chibi_core::gguf::read(bytes)?;
+        let adapter = FilmAdapter::new(&file, &trunk.model.config)?;
+        self.adapters.push(adapter);
+        Ok(self.adapters.len() - 1)
+    }
+
+    pub fn read_bilingual(&self, text: &str) -> Vec<BilingualSentence> {
+        read_sentences(&self.zh_frontend, &self.en_frontend, self.yomi.as_ref(), text)
+    }
+
+    pub fn synthesize_with_adapter(
+        &self,
+        symbols: &[String],
+        tones: &[u8],
+        adapter: usize,
+        speed: f32,
+        pitch_shift: f32,
+        seed: u32,
+    ) -> Result<Speech, String> {
+        let trunk = self.trunk.as_ref().ok_or_else(|| "call load_trunk first".to_string())?;
+        let film = self
+            .adapters
+            .get(adapter)
+            .ok_or_else(|| "call load_adapter first".to_string())?;
+        let ids = resolve_symbol_ids(&trunk.symbols_to_id, symbols)?;
+        let stress: Vec<usize> = tones.iter().map(|&t| usize::from(t)).collect();
+        let options = Options {
+            voice: 0,
+            speed,
+            pitch_shift,
+            pitch_range: 1.0,
+            seed,
+        };
+        let mut out = trunk
+            .model
+            .synthesize_with_film::<String>(&ids, &stress, &options, Some(film), None, None, Ok)?;
+        limit_peak(&mut out.audio)?;
+        Ok(Speech {
+            audio: out.audio,
+            durations: out.durations.iter().map(|&d| d as u32).collect(),
+            f0: out.f0,
+        })
+    }
+}
+
 #[wasm_bindgen]
 impl Mili {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Mili {
-        Mili { frontend: ZhFrontend::new(), yomi: None, voices: Vec::new() }
+        Mili {
+            zh_frontend: ZhFrontend::new(),
+            en_frontend: EnFrontend::new(),
+            yomi: None,
+            trunk: None,
+            adapters: Vec::new(),
+        }
     }
 
-    /// Adds the polyphone and pause model; without it the frontend reads by its rules alone.
+    /// Adds the polyphone and pause model; without it the Mandarin frontend reads by rules alone.
     pub fn load_yomi(&mut self, gguf: &[u8]) -> Result<(), JsError> {
-        self.yomi = Some(MiliYomiZh::from_bytes(gguf).map_err(error)?);
-        Ok(())
+        self.load_yomi_bytes(gguf).map_err(error)
     }
 
-    /// Adds the voice model in the GGUF file written where `reserve` pointed, and gives its place among those that are loaded.
-    /// `reserve` and `wasm_memory` are chibi-tts's exports.
-    pub fn load_voice(&mut self) -> Result<usize, JsError> {
+    /// Loads the frozen `zh-en-l1-1` trunk from the buffer allocated with `reserve`.
+    pub fn load_trunk(&mut self) -> Result<(), JsError> {
         let bytes = memory::take_reserved().ok_or_else(|| error("call reserve first"))?;
-        let file = chibi_core::gguf::read(bytes).map_err(error)?;
-        let model = Model::new(&file).map_err(error)?;
-        self.voices.push(LoadedVoice::from_model(model));
-        Ok(self.voices.len() - 1)
+        self.load_trunk_static(bytes).map_err(error)
     }
 
-    /// The sentences of `text` as JSON: `[{symbols, tones, pinyin, symbol_spans}]`.
+    /// Loads a `126 KiB` `.film.gguf` voice adapter from the buffer allocated with `reserve`
+    /// and returns its adapter handle for `speak`.
+    pub fn load_adapter(&mut self) -> Result<usize, JsError> {
+        let bytes = memory::take_reserved().ok_or_else(|| error("call reserve first"))?;
+        self.load_adapter_static(bytes).map_err(error)
+    }
+
+    /// Splits and phonemizes `text` (ZH, EN, or ZH-EN code-switching) into JSON:
+    /// `[{symbols, tones, pinyin, symbol_spans, language, default_speed}]`.
     pub fn read(&self, text: &str) -> Result<String, JsError> {
-        let sentences = match &self.yomi {
-            Some(yomi) => self.frontend.frontend_sentences_with_neural(text, MAX_CHARS, yomi),
-            None => self.frontend.frontend_sentences(text, MAX_CHARS),
-        };
+        let sentences = self.read_bilingual(text);
         serde_json::to_string(&sentences).map_err(|e| error(e.to_string()))
     }
 
-    /// Speaks one sentence that `read` gave, with voice `who` of the model that `load_voice` called `model`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn speak(&self, symbols: Vec<String>, tones: &[u8], model: usize, who: usize, speed: f32, pitch_shift: f32, seed: u32) -> Result<Speech, JsError> {
-        let voice = self.voices.get(model).ok_or_else(|| error("call load_voice first"))?;
-        let ids = resolve_symbol_ids(&voice.symbols_to_id, &symbols).map_err(error)?;
-        let tones: Vec<usize> = tones.iter().map(|&t| usize::from(t)).collect();
-        let options = Options { voice: who, speed, pitch_shift, pitch_range: 1.0, seed };
-        let out = voice.model.synthesize::<String>(&ids, &tones, &options, None, None, Ok).map_err(error)?;
-        Ok(Speech { audio: out.audio, durations: out.durations.iter().map(|&d| d as u32).collect(), f0: out.f0 })
+    /// Speaks one sentence returned by `read` using the hot-swapped FiLM `adapter`.
+    pub fn speak(
+        &self,
+        symbols: Vec<String>,
+        tones: &[u8],
+        adapter: usize,
+        speed: f32,
+        pitch_shift: f32,
+        seed: u32,
+    ) -> Result<Speech, JsError> {
+        self.synthesize_with_adapter(&symbols, tones, adapter, speed, pitch_shift, seed)
+            .map_err(error)
     }
 
     pub fn sample_rate(&self) -> u32 {
-        self.voices.first().map_or(24_000, |v| v.model.config.sample_rate as u32)
+        self.trunk.as_ref().map_or(24_000, |t| t.model.config.sample_rate as u32)
     }
 
     /// Samples of one frame.
     pub fn hop(&self) -> u32 {
-        self.voices.first().map_or(256, |v| v.model.config.hop as u32)
+        self.trunk.as_ref().map_or(256, |t| t.model.config.hop as u32)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bilingual::{CALIBRATED_SPEED_CS, CALIBRATED_SPEED_EN, CALIBRATED_SPEED_ZH};
 
-    const EN_L1_1_SYMBOLS: [&str; 52] = [
-        "<pad>", "<bos>", "<eos>", "<sp>", "<unk>",
-        "#1", "#2", ",", ".", "?", "!", "—", "…",
-        "B", "CH", "D", "DH", "F", "G", "HH", "JH", "K", "L", "M", "N", "NG", "P", "R", "S", "SH",
-        "T", "TH", "V", "W", "Y", "Z", "ZH",
-        "AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW",
-    ];
-
-    #[test]
-    fn resolve_symbol_ids_supports_zh_l1_1_72_symbols() {
-        let zh_symbols: Vec<String> = zh_frontend::symbols::SYMBOLS.iter().map(|&s| s.to_string()).collect();
-        assert_eq!(zh_symbols.len(), 72);
-        let map = build_symbols_to_id(&zh_symbols);
-        assert_eq!(map.len(), 72);
-
-        let all_ids = resolve_symbol_ids(&map, &zh_symbols).expect("all 72 zh symbols must resolve");
-        assert_eq!(all_ids, (0..72).collect::<Vec<_>>());
-        for (idx, sym) in zh_symbols.iter().enumerate() {
-            assert_eq!(zh_frontend::symbols::symbol_id(sym), Some(idx as u8));
-        }
-
-        let sample: Vec<String> = ["<bos>", "n", "i", "h", "ao", ".", "<eos>"]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        let expected: Vec<usize> = sample
+    fn zh_en_l1_1_inventory() -> Vec<String> {
+        let mut syms: Vec<String> = zh_frontend::symbols::SYMBOLS
             .iter()
-            .map(|s| usize::from(zh_frontend::symbols::symbol_id(s).unwrap()))
+            .map(|&s| s.to_string())
             .collect();
-        assert_eq!(resolve_symbol_ids(&map, &sample).unwrap(), expected);
+        for &s in &en_frontend::symbols::SYMBOLS[13..] {
+            syms.push(s.to_string());
+        }
+        syms
+    }
 
-        let unknown = vec!["<bos>".to_string(), "AA".to_string()];
-        let err = resolve_symbol_ids(&map, &unknown).unwrap_err();
-        assert_eq!(err, "unknown symbol AA");
+    fn slice_utf16(text: &str, start: usize, end: usize) -> String {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        String::from_utf16(&units[start..end]).expect("valid utf-16 slice")
     }
 
     #[test]
-    fn resolve_symbol_ids_supports_en_l1_1_52_symbols() {
-        let en_symbols: Vec<String> = EN_L1_1_SYMBOLS.iter().map(|&s| s.to_string()).collect();
-        assert_eq!(en_symbols.len(), 52);
-        let map = build_symbols_to_id(&en_symbols);
-        assert_eq!(map.len(), 52);
+    fn resolve_symbol_ids_supports_zh_en_l1_1_111_symbols() {
+        let syms = zh_en_l1_1_inventory();
+        assert_eq!(syms.len(), 111);
+        let map = build_symbols_to_id(&syms);
+        assert_eq!(map.len(), 111);
+        let ids = resolve_symbol_ids(&map, &syms).expect("all 111 zh-en-l1-1 symbols must resolve");
+        assert_eq!(ids, (0..111).collect::<Vec<_>>());
+    }
 
-        let all_ids = resolve_symbol_ids(&map, &en_symbols).expect("all 52 en symbols must resolve");
-        assert_eq!(all_ids, (0..52).collect::<Vec<_>>());
+    #[test]
+    fn pure_zh_colon_enumeration_and_polyphone_emit_valid_zh_en_tokens() {
+        let mili = Mili::new();
+        let map = build_symbols_to_id(&zh_en_l1_1_inventory());
 
-        let sample: Vec<String> = ["<bos>", "HH", "AH", "L", "OW", "W", "ER", "L", "D", ".", "<eos>"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let text = "我们的太阳系有八大行星：水星、金星、地球。";
+        let sents = mili.read_bilingual(text);
+        assert_eq!(sents.len(), 1);
+        let s = &sents[0];
+        assert_eq!(s.language, "zh");
+        assert!((s.default_speed - CALIBRATED_SPEED_ZH).abs() < 1e-6);
+        assert!(resolve_symbol_ids(&map, &s.symbols).is_ok());
+        assert!(s.symbols.iter().any(|x| x == "…"), "colon must emit …: {:?}", s.symbols);
+        assert!(s.symbols.iter().any(|x| x == "#2"), "dunhao must emit #2: {:?}", s.symbols);
+        assert_eq!(s.symbols.len(), s.tones.len());
+        assert_eq!(s.symbols.len(), s.symbol_spans.len());
         assert_eq!(
-            resolve_symbol_ids(&map, &sample).unwrap(),
-            vec![1, 19, 39, 22, 48, 33, 44, 22, 15, 8, 2]
+            s.pinyin.len(),
+            s.tones.iter().filter(|&&t| (1..=5).contains(&t)).count()
         );
+        assert!(s.tones.iter().all(|&t| t <= 5));
 
-        let unknown = vec!["<bos>".to_string(), "ü".to_string()];
-        let err = resolve_symbol_ids(&map, &unknown).unwrap_err();
-        assert_eq!(err, "unknown symbol ü");
+        let poly = "一行人去中国银行，行长出来迎接。";
+        let poly_sents = mili.read_bilingual(poly);
+        assert_eq!(poly_sents.len(), 1);
+        assert!(resolve_symbol_ids(&map, &poly_sents[0].symbols).is_ok());
+    }
+
+    #[test]
+    fn pure_en_yes_no_question_matches_zh_en_l1_1_parity() {
+        let mili = Mili::new();
+        let map = build_symbols_to_id(&zh_en_l1_1_inventory());
+        let text = "Have you ever noticed how quiet the city feels right after an evening summer rain?";
+        let sents = mili.read_bilingual(text);
+        assert_eq!(sents.len(), 1, "82-char EN question must stay a single sentence");
+        let s = &sents[0];
+        assert_eq!(s.language, "en");
+        assert!((s.default_speed - CALIBRATED_SPEED_EN).abs() < 1e-6);
+        assert!(resolve_symbol_ids(&map, &s.symbols).is_ok());
+        assert!(s.pinyin.is_empty());
+
+        let expected_symbols = [
+            "<bos>", "HH", "AH", "V", "#1", "Y", "UW", "#1", "EH", "V", "ER", "#1",
+            "N", "OW", "T", "AH", "S", "T", "#1", "HH", "AW", "#1", "K", "W", "AY", "AH", "T", "#1",
+            "DH", "AH", "#1", "S", "IH", "T", "IY", "#1", "F", "IY", "L", "Z", "#1",
+            "R", "AY", "T", "#1", "AE", "F", "T", "ER", "#1", "AH", "N", "#1",
+            "IY", "V", "N", "IH", "NG", "#1", "S", "AH", "M", "ER", "#1", "R", "EY", "N", "?", "<eos>",
+        ];
+        let expected_tones: [u8; 69] = [
+            0, 0, 6, 0, 0, 0, 7, 0, 7, 0, 6, 0,
+            0, 7, 0, 6, 0, 0, 0, 0, 7, 0, 0, 0, 7, 6, 0, 0,
+            0, 6, 0, 0, 7, 0, 6, 0, 0, 7, 0, 0, 0,
+            0, 7, 0, 0, 7, 0, 0, 6, 0, 6, 0, 0,
+            7, 0, 0, 6, 0, 0, 0, 7, 0, 6, 0, 0, 7, 0, 0, 0,
+        ];
+        assert_eq!(s.symbols, expected_symbols);
+        assert_eq!(s.tones, expected_tones);
+
+        for sp in s.symbol_spans.iter().flatten() {
+            let sub = slice_utf16(text, sp.utf16_start, sp.utf16_end);
+            assert!(!sub.is_empty());
+        }
+
+        // Colon -> ellipsis, semicolon -> comma, clock time untouched.
+        let colon_en = mili.read_bilingual("Note: meet at 12:30; bring coffee.");
+        assert_eq!(colon_en.len(), 1);
+        let puncts: Vec<&str> = colon_en[0]
+            .symbols
+            .iter()
+            .map(String::as_str)
+            .filter(|x| matches!(*x, "…" | "," | "."))
+            .collect();
+        assert_eq!(puncts, vec!["…", ",", "."]);
+    }
+
+    #[test]
+    fn zh_en_code_switching_preserves_punctuation_boundaries_and_spans() {
+        let mili = Mili::new();
+        let map = build_symbols_to_id(&zh_en_l1_1_inventory());
+
+        let text = "这个 audio pipeline 的 latency 非常低：不仅支持离线推理，还能实时切换三个不同的 voice。";
+        let sents = mili.read_bilingual(text);
+        assert_eq!(sents.len(), 1);
+        let s = &sents[0];
+        assert_eq!(s.language, "cs");
+        assert!((s.default_speed - CALIBRATED_SPEED_CS).abs() < 1e-6);
+        assert!(resolve_symbol_ids(&map, &s.symbols).is_ok());
+        assert_eq!(s.symbols.first().map(String::as_str), Some("<bos>"));
+        assert_eq!(s.symbols.last().map(String::as_str), Some("<eos>"));
+        assert_eq!(s.symbols[s.symbols.len() - 2], ".", "trailing period after English word must be preserved");
+        assert!(s.symbols.iter().any(|x| x == "…"), "interior colon must emit …");
+        assert!(s.symbols.iter().any(|x| x == ","), "interior comma must emit ,");
+        assert!(s.tones.iter().any(|&t| (1..=5).contains(&t)), "must have ZH tones");
+        assert!(s.tones.iter().any(|&t| (6..=8).contains(&t)), "must have EN stresses");
+        assert_eq!(s.symbols.len(), s.tones.len());
+        assert_eq!(s.symbols.len(), s.symbol_spans.len());
+        assert_eq!(
+            s.pinyin.len(),
+            s.tones.iter().filter(|&&t| (1..=5).contains(&t)).count()
+        );
+        for sp in s.symbol_spans.iter().flatten() {
+            let sub = slice_utf16(text, sp.utf16_start, sp.utf16_end);
+            assert!(!sub.is_empty());
+        }
+
+        // Comma immediately following an English word must be preserved too.
+        let cs2 = "别忘了先做 Backup，千万不要直接在 Production Server 上删数据！";
+        let sents2 = mili.read_bilingual(cs2);
+        assert_eq!(sents2.len(), 1);
+        let s2 = &sents2[0];
+        assert!(resolve_symbol_ids(&map, &s2.symbols).is_ok());
+        assert!(s2.symbols.iter().any(|x| x == ","), "comma after Backup must be preserved: {:?}", s2.symbols);
+        assert_eq!(s2.symbols[s2.symbols.len() - 2], "!");
+    }
+
+    #[test]
+    fn limit_peak_behaves_correctly() {
+        let mut quiet = [0.2f32, -0.5, 0.8];
+        limit_peak(&mut quiet).unwrap();
+        assert_eq!(quiet, [0.2, -0.5, 0.8]);
+
+        let mut loud = [0.5f32, -1.98, 0.99];
+        limit_peak(&mut loud).unwrap();
+        assert!((loud[1].abs() - PEAK_LIMIT).abs() < 1e-6);
+        assert!((loud[0] - 0.25).abs() < 1e-6);
+
+        let mut bad = [0.1f32, f32::NAN];
+        assert!(limit_peak(&mut bad).is_err());
+    }
+
+    #[test]
+    fn real_v030_trunk_and_three_film_adapters_hotswap() {
+        let Ok(release_dir) = std::env::var("MILI_V030_RELEASE_DIR") else {
+            eprintln!("skipping real_v030_trunk_and_three_film_adapters_hotswap (MILI_V030_RELEASE_DIR not set)");
+            return;
+        };
+        let release = std::path::PathBuf::from(release_dir);
+        let trunk_path = release.join("trunk/mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf");
+        let adapter_paths = [
+            ("suqing", release.join("adapters_lufs18p8/mili-tts-zh-en-v0.3.0-suqing-pn1p0-q8_0.film.gguf")),
+            ("linxi", release.join("adapters_lufs18p8/mili-tts-zh-en-v0.3.0-linxi-pn1p0-q8_0.film.gguf")),
+            ("luchuan", release.join("adapters_lufs18p8/mili-tts-zh-en-v0.3.0-luchuan-pn1p0-q8_0.film.gguf")),
+        ];
+
+        let mut mili = Mili::new();
+        if let Ok(yomi_path) = std::env::var("MILI_YOMI_PATH") {
+            let yomi_bytes = std::fs::read(&yomi_path).expect("read yomi gguf");
+            mili.load_yomi_bytes(&yomi_bytes).expect("load yomi");
+        }
+
+        let trunk_bytes = memory::leak_aligned(&std::fs::read(&trunk_path).expect("read trunk gguf"));
+        mili.load_trunk_static(trunk_bytes).expect("load trunk");
+        assert_eq!(mili.sample_rate(), 24_000);
+        assert_eq!(mili.hop(), 256);
+
+        let mut handles = Vec::new();
+        for (name, path) in &adapter_paths {
+            let raw = std::fs::read(path).unwrap_or_else(|e| panic!("read {name}: {e}"));
+            let leaked = memory::leak_aligned(&raw);
+            let idx = mili.load_adapter_static(leaked).unwrap_or_else(|e| panic!("load {name}: {e}"));
+            handles.push((*name, idx));
+        }
+
+        let prompts = [
+            ("zh", "我们的太阳系有八大行星：水星、金星、地球。"),
+            ("en", "Have you ever noticed how quiet the city feels right after an evening summer rain?"),
+            ("cs", "这个 audio pipeline 的 latency 非常低：不仅支持离线推理，还能实时切换三个不同的 voice。"),
+        ];
+
+        for (tag, text) in prompts {
+            let sents = mili.read_bilingual(text);
+            assert_eq!(sents.len(), 1, "{tag} should be 1 sentence");
+            let s = &sents[0];
+            assert_eq!(s.language, tag);
+
+            let mut per_voice_audio: Vec<(&str, Vec<f32>)> = Vec::new();
+            for &(vname, handle) in &handles {
+                let speech = mili
+                    .synthesize_with_adapter(&s.symbols, &s.tones, handle, s.default_speed, 0.0, 0)
+                    .unwrap_or_else(|e| panic!("synth {tag}/{vname}: {e}"));
+                assert!(!speech.audio.is_empty());
+                assert!(speech.audio.iter().all(|v| v.is_finite()));
+                let peak = speech.audio.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                let rms = (speech.audio.iter().map(|v| v * v).sum::<f32>() / speech.audio.len() as f32).sqrt();
+                assert!(peak <= PEAK_LIMIT + 1e-6, "{tag}/{vname} peak {peak} > {PEAK_LIMIT}");
+                assert!(rms > 0.01, "{tag}/{vname} audio too quiet: rms={rms}");
+                per_voice_audio.push((vname, speech.audio));
+            }
+            // All three voices must produce distinct audio.
+            assert_ne!(per_voice_audio[0].1, per_voice_audio[1].1);
+            assert_ne!(per_voice_audio[0].1, per_voice_audio[2].1);
+            assert_ne!(per_voice_audio[1].1, per_voice_audio[2].1);
+
+            // Bit-exact hot-swap check back to suqing after linxi + luchuan.
+            let repeat = mili
+                .synthesize_with_adapter(&s.symbols, &s.tones, handles[0].1, s.default_speed, 0.0, 0)
+                .expect("repeat suqing");
+            assert_eq!(repeat.audio, per_voice_audio[0].1, "{tag} suqing hot-swap not bit-exact");
+        }
     }
 }

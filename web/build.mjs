@@ -1,7 +1,7 @@
-// Builds the demo page into web/dist: the wasm with and without relaxed SIMD, the model files and the site.
-// The page offers every voice of every file, in this order. It loads the first file at once and another when its voice is chosen.
+// Builds the demo page into web/dist: the wasm with and without relaxed SIMD, the shared trunk,
+// the 126 KiB .film.gguf voice adapters, mili-yomi-zh, and the static site.
 //
-//   node web/build.mjs <yomi.gguf> <voice.gguf>...
+//   node web/build.mjs <yomi.gguf> --trunk <trunk.gguf> <adapter.film.gguf>...
 //
 // Needs Rust with the wasm32-unknown-unknown target and the wasm-bindgen command of the version Cargo.toml pins.
 import { execFileSync } from "node:child_process";
@@ -11,8 +11,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const [yomi, ...models] = process.argv.slice(2);
-if (!models.length) throw new Error("usage: node web/build.mjs <yomi.gguf> <voice.gguf>...");
+const usage = "usage: node web/build.mjs <yomi.gguf> --trunk <trunk.gguf> <adapter.film.gguf>...";
+const args = process.argv.slice(2);
+const yomi = args[0];
+const trunkFlag = args.indexOf("--trunk");
+if (!yomi || trunkFlag !== 1 || args.length < 4) throw new Error(usage);
+const trunkPath = args[2];
+const adapterPaths = args.slice(3);
+
 const ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const WASM = join(ROOT, "web/wasm"), DIST = join(ROOT, "web/dist"), WORK = join(WASM, "target");
 const CARGO = process.env.CARGO_HOME ?? join(homedir(), ".cargo");
@@ -31,28 +37,44 @@ function add(path, name, extension) {
   return { name: file, size: statSync(path).size };
 }
 
-/** The names in the header of a voice file: a key, "array", "string", how many, and each with its length before it. */
-function voicesIn(path) {
-  const bytes = readFileSync(path), key = "chibi-tts.voices", at = bytes.indexOf(key) + key.length;
-  if (at < key.length || bytes.readUInt32LE(at) !== 9 || bytes.readUInt32LE(at + 4) !== 8) throw new Error(`${path} names no voices`);
-  const names = [];
-  for (let i = Number(bytes.readBigUInt64LE(at + 8)), from = at + 16; i > 0; i--) {
-    const end = from + 8 + Number(bytes.readBigUInt64LE(from));
-    names.push(bytes.toString("utf8", from + 8, end));
-    from = end;
-  }
-  return names;
+/** Reads a GGUF v3 string metadata value (type 8) for `key` from `bytes`. */
+function ggufString(bytes, key, path) {
+  const at = bytes.indexOf(key) + key.length;
+  if (at < key.length || bytes.readUInt32LE(at) !== 8) throw new Error(`${path} is missing string key ${key}`);
+  const len = Number(bytes.readBigUInt64LE(at + 4));
+  const value = bytes.toString("utf8", at + 12, at + 12 + len).trim();
+  if (!value) throw new Error(`${path} has empty ${key}`);
+  return value;
 }
+
+function validateTrunk(path) {
+  const bytes = readFileSync(path);
+  const arch = ggufString(bytes, "general.architecture", path);
+  if (arch !== "chibi-tts") throw new Error(`${path} has general.architecture=${arch}, expected chibi-tts`);
+}
+
+function adapterVoiceName(path) {
+  const bytes = readFileSync(path);
+  const arch = ggufString(bytes, "general.architecture", path);
+  if (arch !== "mili_tts_film_v1") throw new Error(`${path} has general.architecture=${arch}, expected mili_tts_film_v1`);
+  return ggufString(bytes, "film.voice_name", path);
+}
+
+validateTrunk(trunkPath);
 
 const files = {
   yomi: add(yomi, "yomi", "gguf"),
-  voices: models.flatMap((path) => {
-    const names = voicesIn(path), file = add(path, names.join("-"), "gguf");
-    return names.map((voice, who) => ({ voice, who, file }));
+  trunk: add(trunkPath, "trunk", "gguf"),
+  voices: adapterPaths.map((path) => {
+    const voice = adapterVoiceName(path);
+    const file = add(path, voice, "film.gguf");
+    return { voice, file };
   }),
 };
+
 const twice = files.voices.find(({ voice }, i) => files.voices.findIndex((v) => v.voice === voice) < i);
-if (twice) throw new Error(`two files hold the voice ${twice.voice}`);
+if (twice) throw new Error(`two adapter files hold the voice ${twice.voice}`);
+
 for (const [build, features] of Object.entries({ simd: "+simd128", relaxed: "+simd128,+relaxed-simd" })) {
   const target = join(WORK, build), out = join(WORK, `${build}-bindgen`);
   execFileSync("cargo", ["build", "--locked", "--release", "--target", "wasm32-unknown-unknown", "--target-dir", target], {

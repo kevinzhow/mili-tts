@@ -5,26 +5,26 @@ const form = $("speak"), field = $("text"), button = $("go"), rice = $("rice"), 
 const FRAMES_A_GRAIN = 3;
 const WORDS = {
   zh: {
-    voices: { suqing: "苏晴", luchuan: "陆川", linxi: "林溪" }, // the name on the page of each voice in the model files
+    voices: { suqing: "苏晴", linxi: "林溪", luchuan: "陆川" }, // display name of each .film.gguf adapter
     download: (percent) => `下载模型 ${percent}%`, prepare: "正在准备", speak: "读出来", stop: "停止", failed: "加载失败", unable: "无法运行",
-    ready: "模型准备好了，合成全在这台设备上完成。",
+    ready: "模型准备好了，合成全在这台设备上完成。切换声音仅需 126 KiB。",
     unread: (why) => `没读出来：${why}`,
     unloaded: (why) => `模型没有加载成功：${why}。刷新页面再试一次。`,
     old: "这个浏览器运行不了演示，换新版的 Chrome、Edge、Firefox 或 Safari 试试。",
-    fetching: (percent) => `正在下载这个声音，${percent}%`,
-    nothing: "这段文字里没有可以读的内容。",
+    fetching: (percent) => `正在加载声音适配器，${percent}%`,
+    nothing: "这段文字里没有可以读的内容，请输入中文、英文或中英混读文字。",
     took: (seconds, ms, times) => `${seconds} 秒的声音，合成用了 ${ms} 毫秒，是实时的 ${times} 倍。`,
     speed: (v) => `${v} 倍`, pitch: (v) => (v ? `${v} 半音` : "原声"),
   },
   en: {
-    voices: { suqing: "Su Qing", luchuan: "Lu Chuan", linxi: "Lin Xi" },
+    voices: { suqing: "Su Qing", linxi: "Lin Xi", luchuan: "Lu Chuan" },
     download: (percent) => `Downloading ${percent}%`, prepare: "Getting ready", speak: "Read aloud", stop: "Stop", failed: "Not loaded", unable: "Cannot run",
-    ready: "The models are ready. All the work happens on this device.",
+    ready: "Ready. All synthesis runs on this device, and voice switching loads only 126 KiB.",
     unread: (why) => `This could not be read: ${why}`,
     unloaded: (why) => `The models did not load: ${why}. Reload the page to try again.`,
     old: "This browser cannot run the demo. Try a recent Chrome, Edge, Firefox or Safari.",
-    fetching: (percent) => `Downloading this voice, ${percent}%`,
-    nothing: "There is nothing to read in this text. It has to be Chinese.",
+    fetching: (percent) => `Loading voice adapter, ${percent}%`,
+    nothing: "There is nothing to read in this text. Type Chinese, English, or both.",
     took: (seconds, ms, times) => `${seconds} seconds of speech, made in ${ms} ms: ${times} times faster than real time.`,
     speed: (v) => `${v}×`, pitch: (v) => (v ? `${v} st` : "Normal"),
   },
@@ -58,7 +58,10 @@ function heard(data) {
   if (data.type === "fetch") { run.fetching = true; note.textContent = words.fetching(Math.floor(data.done * 100)); }
   else if (data.type === "read") {
     if (!data.sentences.length) { note.textContent = words.nothing; return finish(); }
-    run.sentences = data.sentences.map((sentence, i) => ({ ...show(sentence), rest: rest(run.text, sentence, data.sentences[i + 1]) / run.speed }));
+    run.sentences = data.sentences.map((sentence, i) => ({
+      ...show(sentence),
+      rest: rest(run.text, sentence, data.sentences[i + 1]) / (run.speed * (sentence.default_speed ?? 1)),
+    }));
   } else if (data.type === "audio") {
     run.fetching = false;
     const { index, durations, took } = data, audio = rested(data.audio, run.sentences[index].rest, sampleRate, hop);
@@ -78,12 +81,13 @@ function heard(data) {
   }
 }
 
-/** A choice of voice, where the file has more than one. */
+/** A choice of voice, where the demo offers more than one adapter. */
 function offer(voices) {
   if (voices.length < 2) return;
   $("voices").append(...voices.map((name, i) => {
     const choice = document.createElement("label"), input = document.createElement("input");
     Object.assign(input, { type: "radio", name: "voice", value: i, checked: i === 0 });
+    input.dataset.voice = name;
     input.onchange = () => { if (run || rice.firstChild) { if (run) finish(); form.requestSubmit(); } };
     choice.append(input, words.voices[name] ?? name);
     return choice;
@@ -91,17 +95,19 @@ function offer(voices) {
   $("voices").hidden = false;
 }
 
-/** Puts a sentence's characters on the page; the grains come with the audio. */
+/** Puts a sentence's tokens on the page; the grains come with the audio. */
 function show(sentence) {
   const line = document.createElement("p");
   const parts = cells(run.text, sentence).map((cell) => {
     const box = document.createElement("span");
-    box.className = cell.pinyin.length ? "cell" : "cell mark";
-    const [pinyin, grains, text] = ["i", "b", "span"].map((tag) => document.createElement(tag));
-    pinyin.textContent = cell.pinyin.join(" ");
+    const hasPinyin = cell.pinyin.length > 0;
+    const hasArpa = cell.arpa.length > 0;
+    box.className = hasPinyin ? "cell" : hasArpa ? "cell en" : "cell mark";
+    const [reading, grains, text] = ["i", "b", "span"].map((tag) => document.createElement(tag));
+    reading.textContent = hasPinyin ? cell.pinyin.join(" ") : cell.arpa.join(" ");
     text.textContent = cell.text;
     grains.ariaHidden = "true";
-    box.append(pinyin, grains, text);
+    box.append(reading, grains, text);
     line.append(box);
     return { ...cell, box, grains };
   });
@@ -159,7 +165,7 @@ function draw() {
 function finish() {
   for (const source of run?.sources ?? []) source.stop();
   for (const box of rice.querySelectorAll(".now")) box.classList.remove("now");
-  if (run?.fetching) note.textContent = words.ready; // stopped while the voice was still coming
+  if (run?.fetching) note.textContent = words.ready; // stopped while the voice adapter was still coming
   worker.postMessage({ type: "stop" });
   run = null;
   label(words.speak);
@@ -183,7 +189,7 @@ form.onsubmit = async (event) => {
 
 for (const sample of document.querySelectorAll("#samples button")) {
   sample.onclick = () => {
-    field.value = (sample.querySelector("[lang]") ?? sample).textContent;
+    field.value = (sample.querySelector("[data-prompt]") ?? sample.querySelector("[lang]") ?? sample).textContent;
     if (run) finish();
     form.requestSubmit();
   };
