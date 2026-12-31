@@ -487,30 +487,83 @@ impl ZhFrontend {
 
     /// Let the model's reading `py` replace the rule reading of `tok`, or keep the rule reading.
     /// The product and the evaluation both go through here.
+    /// Look up the neural softmax probability assigned to `tok`'s rule reading among candidates.
+    /// Returns `None` if the rule reading is absent from the model's candidate distribution.
     #[cfg(feature = "neural-yomi")]
-    fn merge_neural(&self, tok: &mut g2p::CharToken, py: &str, conf: f32) {
-        use g2p::ResolutionSource::{ContextRule, FixedSpan, KnownDefaultPhrase, LexiconPhrase};
-        /// Below this the model is only guessing and a dictionary phrase wins.
-        const SURE: f32 = 0.80;
+    fn lookup_rule_prob(tok: &g2p::CharToken, dist: &[(String, f32)]) -> Option<f32> {
+        let rule_py = if tok.is_erhua {
+            "r5".to_string()
+        } else {
+            tok.syl
+                .to_cpp_pinyin()
+                .to_ascii_lowercase()
+                .replace("u:", "v")
+                .replace('ü', "v")
+        };
+        dist.iter().find_map(|(syl, prob)| {
+            let norm = syl
+                .trim()
+                .to_ascii_lowercase()
+                .replace("u:", "v")
+                .replace('ü', "v");
+            (norm == rule_py).then_some(*prob)
+        })
+    }
 
-        if tok.no_sandhi || tok.source == FixedSpan {
+    /// Let the model's reading `py` replace the rule reading of `tok`, or keep the rule reading.
+    /// The product and the evaluation both go through here.
+    #[cfg(feature = "neural-yomi")]
+    fn merge_neural(
+        &self,
+        tok: &mut g2p::CharToken,
+        py: &str,
+        conf: f32,
+        rule_prob: Option<f32>,
+        is_oov_compound: bool,
+    ) {
+        use g2p::ResolutionSource::{
+            ContextRule, FixedSpan, KnownDefaultPhrase, LexiconPhrase, SingleCharFallback,
+        };
+        /// Minimum top-1 softmax confidence for any neural override.
+        const MIN_CONF: f32 = 0.75;
+        /// Maximum probability the model may assign to the rule reading for an OOV multi-char compound.
+        const OOV_MAX_RULE_PROB: f32 = 0.20;
+        /// Maximum probability the model may assign to the rule reading for known words,
+        /// single-char fallbacks, or unsettled context rules.
+        const KNOWN_MAX_RULE_PROB: f32 = 0.01;
+
+        if tok.no_sandhi || tok.source == FixedSpan || tok.settled || tok.is_erhua {
             return;
         }
         // `我得走了`: a subject before and a verb after `得` say more than the model does.
         if tok.source == ContextRule && tok.ch == '得' && tok.syl.base_pinyin == "dei" {
             return;
         }
-        // `答应 ying5` vs `ying4`: the two agree on the syllable, only the light tone differs.
+        // Protect rule/lexicon neutral tones (`关系 xi5`, `认识 shi5`, `提过 guo5`) from being
+        // overwritten by full-tone neural predictions of the same base syllable.
         let light_tone_only = tok.syl.tone == 5
             && tok.ch != '儿'
             && py.len() > 1
             && py[..py.len() - 1] == tok.syl.base_pinyin;
-        if tok.settled && !light_tone_only {
+        if light_tone_only {
             return;
         }
-        let from_phrase = matches!(tok.source, LexiconPhrase | KnownDefaultPhrase)
-            || (tok.is_erhua && tok.source == ContextRule);
-        if from_phrase && !light_tone_only && conf < SURE {
+        // Trust explicit phrase-lexicon and verified default-reading dictionary phrases.
+        if matches!(tok.source, LexiconPhrase | KnownDefaultPhrase) {
+            return;
+        }
+        if conf < MIN_CONF {
+            return;
+        }
+        let Some(rp) = rule_prob else {
+            return;
+        };
+        let max_rp = if tok.source == SingleCharFallback && is_oov_compound {
+            OOV_MAX_RULE_PROB
+        } else {
+            KNOWN_MAX_RULE_PROB
+        };
+        if rp > max_rp {
             return;
         }
         if py == "r5" || (tok.ch == '儿' && py == "er5") {
@@ -603,7 +656,7 @@ impl ZhFrontend {
             }
         }
 
-        let (pred, confs) = yomi.predict_with_conf(&clean_text);
+        let (pred, confs, dists) = yomi.predict_with_cand_probs(&clean_text);
 
         // Apply neural polyphone overrides BEFORE clause sandhi so 一/不/AA/3-3 sandhi operate on
         // the neural-disambiguated readings.
@@ -614,6 +667,7 @@ impl ZhFrontend {
             if word.is_pre_phonemized {
                 continue;
             }
+            let is_oov_compound = word.tokens.len() >= 2 && !self.jieba.has_word(&word.surface);
             let positions = &item_maps[item_idx].token_positions;
             for (t_idx, tok) in word.tokens.iter_mut().enumerate() {
                 let Some(&pos) = positions.get(t_idx) else {
@@ -623,7 +677,10 @@ impl ZhFrontend {
                     continue;
                 };
                 let conf = confs.get(pos).copied().unwrap_or(1.0);
-                self.merge_neural(tok, py, conf);
+                let rule_prob = dists
+                    .get(pos)
+                    .and_then(|d| Self::lookup_rule_prob(tok, d));
+                self.merge_neural(tok, py, conf, rule_prob, is_oov_compound);
             }
         }
 
@@ -832,7 +889,56 @@ impl ZhFrontend {
     }
 
     /// Predict per-char pre-sandhi CPP pinyin (`r5` for erhua) using precomputed `MiliYomiZh`
-    /// predictions and confidences (avoids running the neural encoder twice in evaluation harnesses).
+    /// predictions, confidences, and full candidate probability distributions.
+    #[cfg(feature = "neural-yomi")]
+    pub fn predict_sentence_pre_sandhi_from_cand_probs(
+        &self,
+        clean_sent: &str,
+        pred: &NeuralYomiPrediction,
+        confs: &[f32],
+        dists: &[Vec<(String, f32)>],
+    ) -> Vec<String> {
+        let chars: Vec<char> = clean_sent.chars().collect();
+        let mut out = vec![String::new(); chars.len()];
+        let spans = tn::normalize(clean_sent, &self.opencc);
+        let mut items = g2p::g2p_spans(&spans, &self.jieba, &self.lexicon);
+
+        for item in &mut items {
+            let ClauseItem::Word(word) = item else {
+                continue;
+            };
+            if word.is_pre_phonemized {
+                continue;
+            }
+            let is_oov_compound = word.tokens.len() >= 2 && !self.jieba.has_word(&word.surface);
+            for tok in &mut word.tokens {
+                let pos = tok
+                    .span
+                    .map(|s| s.char_start)
+                    .unwrap_or(tok.char_pos);
+                if pos >= chars.len() || chars[pos] != tok.ch {
+                    continue;
+                }
+                if let Some(py) = pred.pinyin.get(pos).and_then(|o| o.as_deref()) {
+                    let conf = confs.get(pos).copied().unwrap_or(1.0);
+                    let rule_prob = dists
+                        .get(pos)
+                        .and_then(|d| Self::lookup_rule_prob(tok, d));
+                    self.merge_neural(tok, py, conf, rule_prob, is_oov_compound);
+                }
+                out[pos] = if tok.is_erhua {
+                    "r5".to_string()
+                } else {
+                    tok.syl.to_cpp_pinyin()
+                };
+            }
+        }
+        out
+    }
+
+    /// Predict per-char pre-sandhi CPP pinyin (`r5` for erhua) using precomputed `MiliYomiZh`
+    /// predictions and confidences (falls back to `rule_prob = 1.0 - conf` when full candidate
+    /// distributions are not supplied).
     #[cfg(feature = "neural-yomi")]
     pub fn predict_sentence_pre_sandhi_from_pred(
         &self,
@@ -852,6 +958,7 @@ impl ZhFrontend {
             if word.is_pre_phonemized {
                 continue;
             }
+            let is_oov_compound = word.tokens.len() >= 2 && !self.jieba.has_word(&word.surface);
             for tok in &mut word.tokens {
                 let pos = tok
                     .span
@@ -861,7 +968,9 @@ impl ZhFrontend {
                     continue;
                 }
                 if let Some(py) = pred.pinyin.get(pos).and_then(|o| o.as_deref()) {
-                    self.merge_neural(tok, py, confs.get(pos).copied().unwrap_or(1.0));
+                    let conf = confs.get(pos).copied().unwrap_or(1.0);
+                    let rule_prob = Some((1.0 - conf).max(0.0));
+                    self.merge_neural(tok, py, conf, rule_prob, is_oov_compound);
                 }
                 out[pos] = if tok.is_erhua {
                     "r5".to_string()
@@ -880,8 +989,8 @@ impl ZhFrontend {
         clean_sent: &str,
         yomi: &MiliYomiZh,
     ) -> Vec<String> {
-        let (pred, confs) = yomi.predict_with_conf(clean_sent);
-        self.predict_sentence_pre_sandhi_from_pred(clean_sent, &pred, &confs)
+        let (pred, confs, dists) = yomi.predict_with_cand_probs(clean_sent);
+        self.predict_sentence_pre_sandhi_from_cand_probs(clean_sent, &pred, &confs, &dists)
     }
 }
 
@@ -1055,5 +1164,142 @@ mod tests {
 
         let time_ratio = fe.frontend("12:30比分3:2。");
         assert!(!time_ratio.symbols.iter().any(|s| s == "…"));
+    }
+
+    #[cfg(feature = "neural-yomi")]
+    #[test]
+    fn merge_neural_protects_light_tone_erhua_and_dictionary_phrases() {
+        let fe = ZhFrontend::new();
+
+        let run_override = |sent: &str, pos: usize, neural_py: &str, conf: f32| -> String {
+            let n = sent.chars().count();
+            let mut pinyin = vec![None; n];
+            pinyin[pos] = Some(neural_py.to_string());
+            let pred = NeuralYomiPrediction {
+                pinyin,
+                breaks: vec![0; n],
+            };
+            let mut confs = vec![0.0f32; n];
+            confs[pos] = conf;
+            fe.predict_sentence_pre_sandhi_from_pred(sent, &pred, &confs)[pos].clone()
+        };
+
+        // 1. Neutral/light tones assigned by lexicon/rules must never be stripped to full tones.
+        assert_eq!(run_override("家庭成员的关系很好", 6, "xi4", 0.99), "xi5");
+        assert_eq!(run_override("认识不久就谈结婚", 1, "shi2", 0.99), "shi5");
+        assert_eq!(run_override("计划的那一部分划在前面", 6, "fen4", 0.99), "fen5");
+        assert_eq!(run_override("很多人提过这件事", 4, "guo4", 0.99), "guo5");
+
+        // 2. Curated lexical erhua must be protected against neural er2 flips.
+        assert_eq!(run_override("两件事儿都办妥了", 3, "er2", 0.995), "r5");
+
+        // 3. Explicit phrase lexicon & known-default phrases must be protected.
+        assert_eq!(run_override("招行信用卡很方便", 1, "xing2", 0.995), "hang2");
+        assert_eq!(run_override("肯干是一种好态度", 1, "gan1", 0.995), "gan4");
+
+        // 4. Medium-confidence SingleCharFallback guesses must be rejected,
+        //    while ultra-certain ones (`rule_prob <= 0.01`, `conf >= 0.75`) are accepted.
+        assert_eq!(run_override("马拉松比赛开始了", 1, "la3", 0.85), "la1");
+        assert_eq!(run_override("迫切需要解决", 0, "pai3", 0.85), "po4");
+        assert_eq!(run_override("嗯，当我们面对困难", 0, "ng4", 0.995), "ng4");
+
+        // 5. OOV multi-char compound accepts moderate-certainty neural override (`rule_prob <= 0.20`).
+        assert_eq!(run_override("这样老师调分力度很大", 4, "tiao2", 0.95), "tiao2");
+    }
+
+    #[cfg(feature = "neural-yomi")]
+    #[test]
+    fn merge_neural_rule_prob_and_min_conf_gates() {
+        let fe = ZhFrontend::new();
+
+        let run_dist = |sent: &str,
+                        pos: usize,
+                        neural_py: &str,
+                        conf: f32,
+                        dist: Vec<(&str, f32)>|
+         -> String {
+            let n = sent.chars().count();
+            let mut pinyin = vec![None; n];
+            pinyin[pos] = Some(neural_py.to_string());
+            let pred = NeuralYomiPrediction {
+                pinyin,
+                breaks: vec![0; n],
+            };
+            let mut confs = vec![0.0f32; n];
+            confs[pos] = conf;
+            let mut dists = vec![Vec::new(); n];
+            dists[pos] = dist
+                .into_iter()
+                .map(|(s, p)| (s.to_string(), p))
+                .collect();
+            fe.predict_sentence_pre_sandhi_from_cand_probs(sent, &pred, &confs, &dists)[pos].clone()
+        };
+
+        // Multi-candidate SingleCharFallback: conf=0.96, rule_prob=0.005 <= 0.01 -> ACCEPT.
+        assert_eq!(
+            run_dist(
+                "嗯，当我们面对困难",
+                0,
+                "ng4",
+                0.96,
+                vec![("ng4", 0.96), ("ng2", 0.035), ("n2", 0.005)]
+            ),
+            "ng4"
+        );
+        // Same conf=0.96, but rule_prob=0.02 > 0.01 -> REJECT.
+        assert_eq!(
+            run_dist(
+                "嗯，当我们面对困难",
+                0,
+                "ng4",
+                0.96,
+                vec![("ng4", 0.96), ("ng2", 0.02), ("n2", 0.02)]
+            ),
+            "n2"
+        );
+        // Low top-1 conf (< 0.75) rejected even when rule_prob <= 0.01.
+        assert_eq!(
+            run_dist(
+                "嗯，当我们面对困难",
+                0,
+                "ng4",
+                0.70,
+                vec![("ng4", 0.70), ("ng2", 0.295), ("n2", 0.005)]
+            ),
+            "n2"
+        );
+        // Missing rule candidate (rule_prob = None) -> REJECT.
+        assert_eq!(
+            run_dist(
+                "嗯，当我们面对困难",
+                0,
+                "ng4",
+                0.99,
+                vec![("ng4", 0.99), ("ng2", 0.01)]
+            ),
+            "n2"
+        );
+        // OOV multi-char compound (`调分`): rule_prob=0.15 <= 0.20 & conf=0.85 -> ACCEPT;
+        // rule_prob=0.22 > 0.20 -> REJECT.
+        assert_eq!(
+            run_dist(
+                "这样老师调分力度很大",
+                4,
+                "tiao2",
+                0.85,
+                vec![("tiao2", 0.85), ("diao4", 0.15)]
+            ),
+            "tiao2"
+        );
+        assert_eq!(
+            run_dist(
+                "这样老师调分力度很大",
+                4,
+                "tiao2",
+                0.78,
+                vec![("tiao2", 0.78), ("diao4", 0.22)]
+            ),
+            "diao4"
+        );
     }
 }
