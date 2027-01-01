@@ -56,7 +56,7 @@ const words = WORDS[lang];
 const worker = new Worker("worker.js", { type: "module" });
 let sampleRate = 24000, hop = 256, ready = false;
 let context = null, run = null, singRun = null, runs = 0;
-let currentSong = SONGS[1]; // Default to Ode to Joy 2-voice duet in Sing mode
+let currentSong = SONGS[0]; // Default to Happy New Year bilingual 2-voice duet in Sing mode
 
 const label = (text, disabled = false) => { button.textContent = text; button.disabled = disabled; };
 const singLabel = (text, disabled = false) => { singGo.textContent = text; singGo.disabled = disabled; };

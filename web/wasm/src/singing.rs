@@ -1217,4 +1217,17 @@ mod tests {
             off += d;
         }
     }
+
+    #[test]
+    fn happy_new_year_bilingual_lyrics_extract_exact_30_syllables() {
+        let zh = ZhFrontend::new();
+        let en = EnFrontend::new();
+        let lyrics = "Happy New Year, Happy New Year, Happy New Year to you all! 我们唱歌，我们跳舞，祝贺大家新年好！";
+        let syls = extract_syllables(&zh, &en, None, lyrics);
+        let en_count = syls.iter().filter(|s| !s.is_zh).count();
+        let zh_count = syls.iter().filter(|s| s.is_zh).count();
+        assert_eq!(en_count, 15, "EN syllables: {syls:?}");
+        assert_eq!(zh_count, 15, "ZH syllables: {syls:?}");
+        assert_eq!(syls.len(), 30);
+    }
 }

@@ -6,6 +6,37 @@ export const SING_LEAD_FRAMES = 4;
 
 export const SONGS = [
   {
+    id: "happy_new_year",
+    title: { zh: "《新年好》双语", en: "Happy New Year (EN + ZH)" },
+    subtitle: { zh: "中英双语 · 苏晴+林溪双声部合唱", en: "Bilingual · Su Qing + Lin Xi duet" },
+    defaultForm: "duet",
+    defaultVoice: "linxi",
+    bpm: 108,
+    lyrics: "Happy New Year, Happy New Year, Happy New Year to you all! 我们唱歌，我们跳舞，祝贺大家新年好！",
+    // Key of F major (1=F4=65, 2=G4=67, 3=A4=69, 4=Bb4=70, 5=C5=72, low-7=E4=64, low-5=C4=60), 3/4 waltz
+    lead: [
+      65, 65, 65, 60,  69, 69, 69, 65,  65, 69, 72, 72,  70, 69, 67, 0,
+      67, 69, 70, 70,  69, 67, 69, 65,  65, 69, 67, 60,  64, 67, 65, 0,
+    ],
+    // Soprano F-major diatonic 3rds/6ths harmony for suqing over linxi lead
+    harmony: [
+      69, 69, 69, 65,  72, 72, 72, 69,  69, 72, 77, 77,  74, 72, 72, 0,
+      70, 72, 74, 74,  72, 70, 72, 69,  69, 72, 72, 67,  67, 70, 69, 0,
+    ],
+    beats: [
+      0.5, 0.5, 1.0, 1.0,  0.5, 0.5, 1.0, 1.0,  0.5, 0.5, 1.0, 1.0,  0.5, 0.5, 1.6, 0.4,
+      0.5, 0.5, 1.0, 1.0,  0.5, 0.5, 1.0, 1.0,  0.5, 0.5, 1.0, 1.0,  0.5, 0.5, 1.6, 0.4,
+    ],
+    canonDelayBeats: 3,
+    chords: [
+      [0, 3, [53, 57, 60]], [3, 3, [53, 57, 60]],
+      [6, 3, [53, 57, 60]], [9, 1.5, [58, 62, 65]], [10.5, 1.5, [48, 55, 60]],
+      [12, 3, [58, 62, 65]], [15, 3, [53, 57, 60]],
+      [18, 1.5, [53, 57, 60]], [19.5, 1.5, [48, 55, 60]],
+      [21, 1, [48, 55, 58]], [22, 2, [53, 57, 60]],
+    ],
+  },
+  {
     id: "molihua",
     title: { zh: "《茉莉花》", en: "Jasmine Flower (Mòlìhuā)" },
     subtitle: { zh: "江苏民歌 · 独唱 / 双声部", en: "Chinese folk · Solo / Duet" },
