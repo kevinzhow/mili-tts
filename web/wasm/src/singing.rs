@@ -38,11 +38,15 @@ pub struct Syllable {
     pub nucleus: usize,
     /// `true` for Mandarin syllables (`tone` 1..=5), `false` for English (`stress` 6..=8).
     pub is_zh: bool,
+    /// `true` when this syllable begins a new word (used for 0-frame `#1` encoder boundaries and
+    /// to distinguish word-initial from word-internal English obstruents).
+    pub word_start: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TokenRole {
     Edge,
+    Boundary,
     Rest,
     UnvoicedConsonant,
     VoicedConsonant,
@@ -55,6 +59,7 @@ struct PlannedToken {
     tone: u8,
     role: TokenRole,
     midi: i32,
+    word_initial: bool,
 }
 
 #[inline]
@@ -114,10 +119,12 @@ pub fn extract_syllables(
     for sent in &sentences {
         let mut i = 0usize;
         let n = sent.symbols.len();
+        let mut at_word_start = true;
         while i < n {
             let sym = sent.symbols[i].as_str();
             let tone = sent.tones[i];
             if is_non_phone(sym) {
+                at_word_start = true;
                 i += 1;
                 continue;
             }
@@ -131,13 +138,16 @@ pub fn extract_syllables(
                     .map(|k| (sent.symbols[k].clone(), sent.tones[k]))
                     .collect();
                 append_en_word_syllables(&word, &mut syllables);
+                at_word_start = true;
             } else if (1..=5).contains(&tone) {
                 // Bare Mandarin final (no initial).
                 syllables.push(Syllable {
                     tokens: vec![(sym.to_string(), tone)],
                     nucleus: 0,
                     is_zh: true,
+                    word_start: at_word_start,
                 });
+                at_word_start = false;
                 i += 1;
             } else {
                 // Mandarin initial followed by its final.
@@ -149,7 +159,9 @@ pub fn extract_syllables(
                         ],
                         nucleus: 1,
                         is_zh: true,
+                        word_start: at_word_start,
                     });
+                    at_word_start = false;
                     i += 2;
                 } else {
                     i += 1;
@@ -200,6 +212,7 @@ fn append_en_word_syllables(word: &[(String, u8)], out: &mut Vec<Syllable>) {
             tokens: word[start..end].to_vec(),
             nucleus: v_idx - start,
             is_zh: false,
+            word_start: k == 0,
         });
     }
 }
@@ -209,6 +222,7 @@ fn default_pad_syllable() -> Syllable {
         tokens: vec![("l".to_string(), 0), ("a".to_string(), 1)],
         nucleus: 1,
         is_zh: true,
+        word_start: true,
     }
 }
 
@@ -384,7 +398,7 @@ fn partition_note_chunks(
 
         while end < midi.len() {
             let tok_cost = match note_syllable[end] {
-                Some(si) => syllables[si].tokens.len(),
+                Some(si) => syllables[si].tokens.len() + usize::from(syllables[si].word_start),
                 None => 1,
             };
             if end > start
@@ -412,44 +426,51 @@ fn partition_note_chunks(
     chunks
 }
 
-#[allow(clippy::too_many_arguments)]
-fn synthesize_sing_chunk(
-    model: &Model<'_>,
-    symbols_to_id: &HashMap<String, usize>,
-    film: &FilmAdapter<'_>,
+fn plan_chunk_tokens(
     midi: &[i32],
-    note_frames: &[usize],
     note_syllable: &[Option<usize>],
     syllables: &[Syllable],
-    vibrato: f32,
-    seed: u32,
-    _is_first: bool,
-    _is_last: bool,
-) -> Result<chibi_tts::model::Output, String> {
+) -> (Vec<PlannedToken>, Vec<(usize, usize, Option<usize>)>) {
     let mut planned: Vec<PlannedToken> = Vec::new();
     planned.push(PlannedToken {
         symbol: "<bos>".to_string(),
         tone: 0,
         role: TokenRole::Edge,
         midi: 0,
+        word_initial: false,
     });
 
     // Track per-note slice `(token_start, token_end, nucleus_token_idx)` inside `planned`.
     let mut note_spans: Vec<(usize, usize, Option<usize>)> = Vec::with_capacity(midi.len());
+    let mut prev_was_sung = false;
 
     for (ni, &m) in midi.iter().enumerate() {
-        let tok_start = planned.len();
         if let Some(si) = note_syllable[ni] {
             let syl = &syllables[si];
+            // Emit a 0-frame `#1` word boundary between consecutive sung words so the encoder sees
+            // training-distribution word boundaries without inserting any acoustic pause.
+            if prev_was_sung && syl.word_start {
+                planned.push(PlannedToken {
+                    symbol: "#1".to_string(),
+                    tone: 0,
+                    role: TokenRole::Boundary,
+                    midi: 0,
+                    word_initial: false,
+                });
+            }
+            let tok_start = planned.len();
             let clamped_midi = m.clamp(36, 84);
             for (ti, (sym, orig_tone)) in syl.tokens.iter().enumerate() {
                 let is_nucleus = ti == syl.nucleus;
                 // Level Mandarin tones to steady Tone 1 during singing so sustained vowels stay
                 // open and resonant without Tone-3 glottal creak or Tone-4 energy dropoff.
-                // Keep English lexical stress (6=unstressed schwa, 7=primary, 8=secondary) intact
-                // so unstressed syllables like "lit-tle" and "twin-kle" keep natural vowel quality.
+                // Promote unstressed English vowel nuclei (`6`) to secondary stress (`8`) so held
+                // syllables like `twink-le`, `lit-tle`, and `won-der` keep full singing energy and
+                // natural vowel color without over-accented harshness.
                 let sing_tone = if is_nucleus && syl.is_zh {
                     1
+                } else if is_nucleus && !syl.is_zh && *orig_tone == 6 {
+                    8
                 } else {
                     *orig_tone
                 };
@@ -465,17 +486,22 @@ fn synthesize_sing_chunk(
                     tone: sing_tone,
                     role,
                     midi: clamped_midi,
+                    word_initial: syl.word_start && ti < syl.nucleus,
                 });
             }
             note_spans.push((tok_start, planned.len(), Some(tok_start + syl.nucleus)));
+            prev_was_sung = true;
         } else {
+            let tok_start = planned.len();
             planned.push(PlannedToken {
                 symbol: "#2".to_string(),
                 tone: 0,
                 role: TokenRole::Rest,
                 midi: 0,
+                word_initial: false,
             });
             note_spans.push((tok_start, planned.len(), None));
+            prev_was_sung = false;
         }
     }
 
@@ -484,7 +510,117 @@ fn synthesize_sing_chunk(
         tone: 0,
         role: TokenRole::Edge,
         midi: 0,
+        word_initial: false,
     });
+
+    (planned, note_spans)
+}
+
+fn allocate_chunk_durations(
+    planned: &[PlannedToken],
+    note_spans: &[(usize, usize, Option<usize>)],
+    note_frames: &[usize],
+    predicted: &[usize],
+) -> Vec<usize> {
+    let mut durs = vec![0usize; planned.len()];
+    durs[0] = SING_LEAD_FRAMES;
+    durs[planned.len() - 1] = SING_TRAIL_FRAMES;
+
+    for (ni, &(t_start, t_end, nuc_opt)) in note_spans.iter().enumerate() {
+        let budget = note_frames[ni];
+        let Some(nuc) = nuc_opt else {
+            durs[t_start] = budget.max(2);
+            continue;
+        };
+        let count = t_end - t_start;
+        if count == 1 {
+            durs[nuc] = budget.max(4);
+            continue;
+        }
+
+        // Allocate crisp, bounded durations to onset/coda consonants and give all
+        // remaining frames to the vowel nucleus.
+        let mut cons_total = 0usize;
+        for ti in t_start..t_end {
+            if ti == nuc {
+                continue;
+            }
+            let pred = predicted[ti];
+            let sym = planned[ti].symbol.as_str();
+            let is_coda = ti > nuc;
+            let d = if is_coda && is_sonorant_consonant(sym) {
+                pred.clamp(3, 6)
+            } else if !is_coda && !is_en_phone(sym) {
+                // Mandarin initial: crisp 1..=3 frames on fast notes (e.g. eighth notes),
+                // 2..=4 frames on normal notes so syllables connect smoothly in legato.
+                if budget < 36 {
+                    pred.clamp(1, 3)
+                } else {
+                    pred.clamp(2, 4)
+                }
+            } else if is_en_unvoiced_obstruent(sym) {
+                if planned[ti].word_initial {
+                    // Word-initial English unvoiced stops/fricatives (T/S/HH): crisp 2..=3 frames.
+                    pred.clamp(2, 3)
+                } else {
+                    // Word-internal/coda unvoiced stops (K in twinkle, T in little/what): tight 1..=2 frames.
+                    pred.clamp(1, 2)
+                }
+            } else {
+                pred.clamp(2, 4)
+            };
+            durs[ti] = d;
+            cons_total += d;
+        }
+
+        // Reserve at least 4 frames (or >=55% of budget on short notes) for the vowel.
+        let min_vowel = if budget >= 8 {
+            (budget * 55 / 100).max(4)
+        } else {
+            budget.saturating_sub(count - 1).max(2)
+        };
+        let max_cons = budget.saturating_sub(min_vowel);
+        if cons_total > max_cons && cons_total > 0 {
+            let mut remaining = max_cons;
+            let cons_count = count - 1;
+            let mut seen = 0usize;
+            for ti in t_start..t_end {
+                if ti == nuc {
+                    continue;
+                }
+                seen += 1;
+                let left_after = cons_count - seen;
+                let scaled = ((durs[ti] * max_cons) / cons_total)
+                    .clamp(1, remaining.saturating_sub(left_after).max(1));
+                durs[ti] = scaled;
+                remaining = remaining.saturating_sub(scaled);
+            }
+            cons_total = (t_start..t_end)
+                .filter(|&ti| ti != nuc)
+                .map(|ti| durs[ti])
+                .sum();
+        }
+
+        durs[nuc] = budget.saturating_sub(cons_total).max(2);
+    }
+    durs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn synthesize_sing_chunk(
+    model: &Model<'_>,
+    symbols_to_id: &HashMap<String, usize>,
+    film: &FilmAdapter<'_>,
+    midi: &[i32],
+    note_frames: &[usize],
+    note_syllable: &[Option<usize>],
+    syllables: &[Syllable],
+    vibrato: f32,
+    seed: u32,
+    _is_first: bool,
+    _is_last: bool,
+) -> Result<chibi_tts::model::Output, String> {
+    let (planned, note_spans) = plan_chunk_tokens(midi, note_syllable, syllables);
 
     let sym_strings: Vec<String> = planned.iter().map(|p| p.symbol.clone()).collect();
     let ids = resolve_symbol_ids(symbols_to_id, &sym_strings)?;
@@ -507,80 +643,7 @@ fn synthesize_sing_chunk(
         Some(film),
         None,
         None,
-        |predicted| {
-            let mut durs = vec![0usize; planned.len()];
-            durs[0] = SING_LEAD_FRAMES;
-            durs[planned.len() - 1] = SING_TRAIL_FRAMES;
-
-            for (ni, &(t_start, t_end, nuc_opt)) in note_spans.iter().enumerate() {
-                let budget = note_frames[ni];
-                let Some(nuc) = nuc_opt else {
-                    durs[t_start] = budget.max(2);
-                    continue;
-                };
-                let count = t_end - t_start;
-                if count == 1 {
-                    durs[nuc] = budget.max(4);
-                    continue;
-                }
-
-                // Allocate crisp, bounded durations to onset/coda consonants and give all
-                // remaining frames to the vowel nucleus.
-                let mut cons_total = 0usize;
-                for ti in t_start..t_end {
-                    if ti == nuc {
-                        continue;
-                    }
-                    let pred = predicted[ti];
-                    let sym = planned[ti].symbol.as_str();
-                    let is_coda = ti > nuc;
-                    let d = if is_coda && is_sonorant_consonant(sym) {
-                        pred.clamp(3, 6)
-                    } else if !is_coda && !is_en_phone(sym) {
-                        // Mandarin initial: crisp 2..=5 frames (~21-53 ms), never stretched.
-                        pred.clamp(2, 5)
-                    } else if !is_coda && is_en_unvoiced_obstruent(sym) {
-                        // Keep English word-initial stops/fricatives (T/P/K/S/SH) clearly articulated.
-                        pred.clamp(3, 5)
-                    } else {
-                        pred.clamp(2, 4)
-                    };
-                    durs[ti] = d;
-                    cons_total += d;
-                }
-
-                // Reserve at least 4 frames (or >=55% of budget on short notes) for the vowel.
-                let min_vowel = if budget >= 8 {
-                    (budget * 55 / 100).max(4)
-                } else {
-                    budget.saturating_sub(count - 1).max(2)
-                };
-                let max_cons = budget.saturating_sub(min_vowel);
-                if cons_total > max_cons && cons_total > 0 {
-                    let mut remaining = max_cons;
-                    let cons_count = count - 1;
-                    let mut seen = 0usize;
-                    for ti in t_start..t_end {
-                        if ti == nuc {
-                            continue;
-                        }
-                        seen += 1;
-                        let left_after = cons_count - seen;
-                        let scaled = ((durs[ti] * max_cons) / cons_total)
-                            .clamp(1, remaining.saturating_sub(left_after).max(1));
-                        durs[ti] = scaled;
-                        remaining = remaining.saturating_sub(scaled);
-                    }
-                    cons_total = (t_start..t_end)
-                        .filter(|&ti| ti != nuc)
-                        .map(|ti| durs[ti])
-                        .sum();
-                }
-
-                durs[nuc] = budget.saturating_sub(cons_total).max(2);
-            }
-            Ok(durs)
-        },
+        |predicted| Ok(allocate_chunk_durations(&planned, &note_spans, note_frames, &predicted)),
         |_net_f0, durs| {
             Ok(build_singing_f0(
                 &planned,
@@ -595,7 +658,12 @@ fn synthesize_sing_chunk(
     )
 }
 
-/// Builds a smooth, expressive singing F0 contour in Hz (0.0 on unvoiced consonants and rests).
+/// Builds a smooth, continuous singing F0 contour in Hz (`0.0` ONLY on rests and utterance edges).
+///
+/// Just like `chibi-tts` speaking mode (`net_f0`), pitch stays continuous (`> 0 Hz`) across all
+/// sung consonants including unvoiced obstruents: the neural harmonic filter already attenuates
+/// unvoiced consonants with natural coarticulation, so muting `vocoder_f0` on consonants would
+/// double-mute transitions and carve silence holes between syllables.
 fn build_singing_f0(
     planned: &[PlannedToken],
     note_spans: &[(usize, usize, Option<usize>)],
@@ -637,16 +705,8 @@ fn build_singing_f0(
         let nuc_frame_end = tok_start_frame[nuc + 1];
         let nuc_len = nuc_frame_end - nuc_frame_start;
 
-        // First voiced frame of this note (voiced onset consonant if present, else vowel nucleus).
-        let mut voiced_start = nuc_frame_start;
-        for ti in t_start..nuc {
-            if planned[ti].role == TokenRole::VoicedConsonant {
-                voiced_start = tok_start_frame[ti];
-                break;
-            }
-        }
-
-        // Determine smooth portamento onset curve in semitones.
+        // Determine smooth portamento onset curve in semitones starting from the very first frame
+        // of the note (carrying smoothly through the onset consonant into the vowel nucleus).
         let (start_midi, glide_frames) = match prev_sung_midi {
             Some(prev) => {
                 let leap = (target_midi - prev).abs();
@@ -670,14 +730,14 @@ fn build_singing_f0(
             let role = planned[ti].role;
             let f_start = tok_start_frame[ti];
             let f_end = tok_start_frame[ti + 1];
-            if matches!(role, TokenRole::UnvoicedConsonant | TokenRole::Rest | TokenRole::Edge) {
+            if matches!(role, TokenRole::Rest | TokenRole::Edge | TokenRole::Boundary) {
                 continue;
             }
 
             for frame in f_start..f_end {
-                let since_voiced = frame.saturating_sub(voiced_start);
-                let mut midi_val = if since_voiced < glide_frames && glide_frames > 0 {
-                    let u = (since_voiced as f32 + 0.5) / glide_frames as f32;
+                let since_note = frame.saturating_sub(note_frame_start);
+                let mut midi_val = if since_note < glide_frames && glide_frames > 0 {
+                    let u = (since_note as f32 + 0.5) / glide_frames as f32;
                     let w = 0.5 - 0.5 * (PI * u).cos();
                     start_midi + (target_midi - start_midi) * w
                 } else {
@@ -711,8 +771,6 @@ fn build_singing_f0(
                     }
                 }
 
-                // Gentle 1-frame micro-release at the very end of a sustained note so transitions stay natural.
-                let _ = note_frame_start;
                 f0[frame] = midi_to_hz(midi_val);
             }
         }
@@ -1034,6 +1092,8 @@ mod tests {
         let en_syls = extract_syllables(&zh, &en, None, "Twinkle twinkle little star");
         assert_eq!(en_syls.len(), 7);
         assert!(en_syls.iter().all(|s| !s.is_zh));
+        let word_starts: Vec<bool> = en_syls.iter().map(|s| s.word_start).collect();
+        assert_eq!(word_starts, vec![true, false, true, false, true, false, true]);
 
         let bi_syls = extract_syllables(&zh, &en, None, "Twinkle twinkle 小星星");
         assert_eq!(bi_syls.len(), 7);
@@ -1048,5 +1108,113 @@ mod tests {
         let total: usize = frames.iter().sum();
         // 16 beats at 100 BPM = 9.6 s = 900.0 frames exactly.
         assert_eq!(total, 900);
+    }
+
+    #[test]
+    fn plan_chunk_tokens_emits_zero_frame_word_boundaries_promotes_en_stress_and_tightens_internal_stops() {
+        let zh = ZhFrontend::new();
+        let en = EnFrontend::new();
+        let syls = extract_syllables(&zh, &en, None, "Twinkle little star");
+        assert_eq!(syls.len(), 5);
+        let midi = [60, 60, 67, 67, 69];
+        let note_syl: Vec<Option<usize>> = (0..5).map(Some).collect();
+        let note_frames = [56, 56, 56, 56, 84];
+
+        let (planned, spans) = plan_chunk_tokens(&midi, &note_syl, &syls);
+        let syms: Vec<&str> = planned.iter().map(|p| p.symbol.as_str()).collect();
+        // `#1` appears ONLY between words ("Twinkle" -> "little", "little" -> "star"), never mid-word.
+        let boundary_indices: Vec<usize> = planned
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.role == TokenRole::Boundary)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(boundary_indices.len(), 2, "syms={syms:?}");
+        for &bi in &boundary_indices {
+            assert_eq!(planned[bi].symbol, "#1");
+        }
+        // Unstressed English vowel nuclei (AH0 in "-kle", "-tle") are promoted from 6 -> 8.
+        for tok in &planned {
+            if tok.role == TokenRole::VowelNucleus {
+                assert_ne!(tok.tone, 6, "unstressed English vowel should be promoted: {tok:?}");
+            }
+        }
+        // Word-initial T/S have `word_initial = true`, word-internal K (twink-le) and T (lit-tle) are `false`.
+        let predicted = vec![8usize; planned.len()];
+        let durs = allocate_chunk_durations(&planned, &spans, &note_frames, &predicted);
+        for &bi in &boundary_indices {
+            assert_eq!(durs[bi], 0, "#1 word boundary must consume 0 frames");
+        }
+        let total_frames: usize = durs.iter().sum();
+        assert_eq!(
+            total_frames,
+            SING_LEAD_FRAMES + SING_TRAIL_FRAMES + note_frames.iter().sum::<usize>()
+        );
+        for (tok, &d) in planned.iter().zip(&durs) {
+            if tok.role == TokenRole::UnvoicedConsonant {
+                if tok.word_initial {
+                    assert!((2..=3).contains(&d), "word-initial {} got {d} frames", tok.symbol);
+                } else {
+                    assert!((1..=2).contains(&d), "word-internal {} got {d} frames", tok.symbol);
+                }
+            }
+        }
+
+        // `build_singing_f0` must keep pitch strictly positive across ALL sung tokens including
+        // unvoiced consonants, leaving `0.0` ONLY on edges and rests.
+        let f0 = build_singing_f0(&planned, &spans, &durs, 0.85, 41, 24_000.0, 256);
+        assert_eq!(f0.len(), total_frames);
+        let mut off = 0usize;
+        for (tok, &d) in planned.iter().zip(&durs) {
+            for &hz in &f0[off..off + d] {
+                if matches!(tok.role, TokenRole::Edge | TokenRole::Rest | TokenRole::Boundary) {
+                    assert_eq!(hz, 0.0, "expected 0 Hz on {:?} ({})", tok.role, tok.symbol);
+                } else {
+                    assert!(hz > 100.0, "expected continuous >0 Hz on {:?} ({}), got {hz}", tok.role, tok.symbol);
+                }
+            }
+            off += d;
+        }
+    }
+
+    #[test]
+    fn mandarin_initials_stay_crisp_on_fast_and_normal_notes_with_continuous_f0() {
+        let zh = ZhFrontend::new();
+        let en = EnFrontend::new();
+        let syls = extract_syllables(&zh, &en, None, "两只老虎跑得快");
+        assert_eq!(syls.len(), 7);
+        // Mix of fast eighth notes (25 frames), normal quarter notes (50 frames), and a rest (0).
+        let midi = [60, 62, 64, 60, 64, 65, 67, 0];
+        let note_syl = [Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), None];
+        let note_frames = [25, 25, 50, 50, 25, 25, 75, 16];
+
+        let (planned, spans) = plan_chunk_tokens(&midi, &note_syl, &syls);
+        let predicted = vec![8usize; planned.len()];
+        let durs = allocate_chunk_durations(&planned, &spans, &note_frames, &predicted);
+        let f0 = build_singing_f0(&planned, &spans, &durs, 0.85, 17, 24_000.0, 256);
+
+        for (ni, &(t_start, t_end, nuc_opt)) in spans.iter().enumerate() {
+            let Some(nuc) = nuc_opt else { continue; };
+            for ti in t_start..nuc {
+                if note_frames[ni] < 36 {
+                    assert!((1..=3).contains(&durs[ti]), "fast ZH initial {} got {} frames", planned[ti].symbol, durs[ti]);
+                } else {
+                    assert!((2..=4).contains(&durs[ti]), "normal ZH initial {} got {} frames", planned[ti].symbol, durs[ti]);
+                }
+            }
+            let _ = t_end;
+        }
+        // Rest frames at the end of the phrase must still be 0 Hz; all sung frames must be > 0 Hz.
+        let mut off = 0usize;
+        for (tok, &d) in planned.iter().zip(&durs) {
+            for &hz in &f0[off..off + d] {
+                if matches!(tok.role, TokenRole::Edge | TokenRole::Rest | TokenRole::Boundary) {
+                    assert_eq!(hz, 0.0);
+                } else {
+                    assert!(hz > 100.0, "ZH token {} ({:?}) dropped to {hz} Hz", tok.symbol, tok.role);
+                }
+            }
+            off += d;
+        }
     }
 }
