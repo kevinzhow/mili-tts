@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mili-tts"
-version = "0.3.2"
+version = "0.3.3"
 description = "Small on-device speech synthesizer with Mandarin module mili_tts_zh: pure-Rust frontend, training pipeline, and layout-2 GGUF export"
 readme = "README.md"
 license = "Apache-2.0"

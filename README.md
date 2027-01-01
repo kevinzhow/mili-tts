@@ -19,6 +19,8 @@ The weights are at [kevinzhow/mili-tts](https://huggingface.co/kevinzhow/mili-tt
 中文简介：`mili-tts` 是一个面向端侧的轻量级中文语音合成系统。它包括零外部依赖的纯 Rust 中文前端 `zh_frontend`、可选的 `2.0 MB` 多音字与停顿模型 `mili-yomi-zh`，以及三个声音：苏晴、林溪（女声）和陆川（男声），每个声音是一个 `5.1 MB`（`Q8_0`）的模型文件。在浏览器里单线程合成约为实时的 `30` 倍（Ryzen 7 8845HS，支持 relaxed SIMD 的浏览器）。代码、模型和声音都以 Apache-2.0 许可开放，可以商用。
 
 
+> **`v0.3.3` (2027-01-01) — Runtime User Pronunciation Dictionaries, Bilingual FiLM Training Recipe & Pronunciation Fixes**: Adds runtime user pronunciation dictionaries with zero rebuild required across `zh_frontend` (`add_pronunciation`, `add_pronunciation_literal`, `load_user_dict`, `--user-dict`), `en_frontend` (`add_override`, `load_user_dict`, `--user-dict`), and WebAssembly `Mili` (`set_user_dict_zh`, `set_user_dict_en`, `clear_user_dicts`), plus a customization guide in this README. Publishes the sanitized `zh-en-l1-1` frozen trunk PyTorch checkpoint (`mili-tts-zh-en/trunk/`) on Hugging Face alongside `mili-tts-zh train-film` and `.pt` support in `export-film-gguf` (#31). Fixes `长按` (`chang2 an4`, #19), default `落下` (`luo4 xia4` with `la4` idiom guards, #14), and `codex` / `codices` stress (`K OW1 D EH2 K S`, #15).
+>
 > **`v0.3.2` (2027-01-01) — `zh_frontend` Prosodic Word-Boundary, Grammatical Neutral-Tone & OOV Locative Fix**: Frontend-only update (zero model weight changes, drop-in compatible with all `v0.3.1` GGUF weights at [`kevinzhow/mili-tts@v0.3.1`](https://huggingface.co/kevinzhow/mili-tts/tree/v0.3.1)). Constrains neural `#1` prosodic breaks to real word boundaries (suppressing intra-word splits while preserving inter-word breaks except before enclitics/particles), adds a Pass 0 grammatical neutral-tone rule for post-numeral/demonstrative classifier `个` and post-nominal locatives `里`/`上` (preserving lexical tone for `一` sandhi), and splits leading locatives `里`/`上` off HMM OOV tokens after nouns (e.g., `客厅 + 里荡开 -> 客厅 + 里 + 荡开`).
 >
 > **`v0.3.1` (2026-12-31) — Fixed `luchuan` `126 KiB` `.film.gguf` + `en_frontend` `"live"` Fix + `zh_frontend` Calibrated `merge_neural` Gating**: Drop-in `luchuan` adapter update for the unchanged `v0.3.0` frozen bilingual trunk (`suqing`, `linxi`, and trunk unchanged; `5.45 MB` total for all three voices) fixing vowel-onset lone-pulse pops (`11.63 -> 0.81/min` on 119 unseen ZH, `14.13 -> 0.69/min` on 120 ZH/EN/CS, `0/30` on `eval30`, exact `-18.80 LUFS`, `0` limiter hits, EN `s02` question rise `+2.7 -> +11.4 Hz`), plus `zh_frontend` calibrated `merge_neural` gating with rule-probability & provenance tiers (`58 -> 33` errors on 2,992 unseen modern-Chinese blind test) and `en_frontend` adverbial/object-complement `"live"` (`/laɪv/`) homograph disambiguation. See [`kevinzhow/mili-tts@v0.3.1`](https://huggingface.co/kevinzhow/mili-tts/tree/v0.3.1) (`mili-tts-zh-en/`).
@@ -191,6 +193,88 @@ from mili_tts.mili_tts_zh import ZhFrontendClient, load, speak
 model = load("runs/m2_duo/model")
 frontend = ZhFrontendClient()
 wave, utterances = speak(model, frontend, "你好，欢迎使用中文语音合成。", "suqing")
+```
+
+## Customizing pronunciation rules (自定义前端发音规则)
+
+You can override Mandarin or English pronunciations at runtime without rebuilding the crate, or edit the built-in compile-time rule tables and open a pull request.
+
+### Runtime user pronunciation dictionary (no rebuild required)
+
+Both `zh_frontend` and `en_frontend` accept UTF-8 TSV or whitespace-separated user dictionaries. Blank lines and lines starting with `#` are ignored. Invalid lines return an error with a 1-based line number and leave existing overrides untouched.
+
+Mandarin rules (`zh_user_dict.tsv`) match longest phrases before `jieba` segmentation and take priority over the embedded lexicon, `polyphone_words.txt`, and `mili-yomi-zh`. Add a third column (`literal` or `no_sandhi`) or a trailing `!` to lock exact tones through tone sandhi:
+
+```tsv
+# <phrase><TAB><space-separated numbered pinyin>[<TAB>literal|no_sandhi]
+长按	chang2 an4
+许知遥	xu3 zhi1 yao2
+重行	chong2 hang2
+一二三	yi1 er4 san1	literal
+```
+
+English rules (`en_user_dict.tsv`) match case-insensitively before built-in tech overrides, CMUdict, acronyms, hyphen splits, and OOV rules. Vowels require ARPAbet stress digits (`0`, `1`, or `2`), and consonants take no digit:
+
+```tsv
+# <word><TAB><space-separated ARPAbet phones>
+codex	K OW1 D EH2 K S
+Mili	M IY1 L IY0
+CUDA	K UW1 D AH0
+```
+
+Rust API:
+
+```rust
+use en_frontend::EnFrontend;
+use zh_frontend::ZhFrontend;
+
+let mut zh = ZhFrontend::new();
+zh.add_pronunciation("许知遥", "xu3 zhi1 yao2")?;
+zh.add_pronunciation_literal("一二三", "yi1 er4 san1")?;
+zh.load_user_dict(include_str!("zh_user_dict.tsv"))?;
+let zh_out = zh.frontend("许知遥数到一二三。");
+zh.clear_user_dict();
+
+let mut en = EnFrontend::new();
+en.add_override("codex", "K OW1 D EH2 K S")?;
+en.load_user_dict(include_str!("en_user_dict.tsv"))?;
+let en_out = en.frontend("Run codex on CUDA.");
+en.clear_user_dict();
+```
+
+CLI (`--user-dict`):
+
+```sh
+./zh_frontend/target/release/zh-frontend --user-dict zh_user_dict.tsv --text "许知遥请长按电源键。"
+./zh_frontend/target/release/zh-frontend --yomi-gguf mili-yomi-zh-q8_0.gguf --user-dict zh_user_dict.tsv --batch-jsonl < input.jsonl
+./en_frontend/target/release/en-frontend --user-dict en_user_dict.tsv --text "Run codex on CUDA."
+./en_frontend/target/release/en-frontend --user-dict en_user_dict.tsv --batch-jsonl < input_en.jsonl
+```
+
+WebAssembly (`web/wasm`):
+
+```js
+const mili = new Mili();
+mili.set_user_dict_zh("许知遥\txu3 zhi1 yao2\n一二三\tyi1 er4 san1\tliteral\n");
+mili.set_user_dict_en("codex\tK OW1 D EH2 K S\nMili\tM IY1 L IY0\n");
+const sentences = JSON.parse(mili.read("许知遥正在测试 codex。"));
+mili.clear_user_dicts();
+```
+
+### Editing built-in compile-time rules and contributing PRs
+
+To fix a general pronunciation bug for all users, edit the built-in tables directly:
+
+- `zh_frontend/src/polyphone_words.txt`: Context-gated Mandarin polyphone phrase rules.
+- `zh_frontend/src/sandhi.rs`: Mandarin tone sandhi passes (grammatical neutral tones, `一`/`不`, AA reduplication, and 3-3 sandhi).
+- `en_frontend/src/overrides.rs`: Sorted lowercase `TECH_OVERRIDES`, pronounceable acronyms, and letter-spelled acronyms.
+
+Verify your changes before opening a pull request:
+
+```sh
+(cd zh_frontend && cargo test --all-targets)
+(cd en_frontend && cargo test --all-targets)
+(cd web/wasm && cargo test)
 ```
 
 ## Training and GGUF export
