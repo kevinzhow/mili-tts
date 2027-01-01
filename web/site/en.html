@@ -77,8 +77,34 @@
         </div>
       </form>
       <div id="sing-viz" class="sing-viz" aria-live="off">
-        <div class="sing-meta"><strong id="sing-song-title">Ode to Joy</strong><span id="sing-part-label">Su Qing + Lin Xi · 2-Voice Duet</span></div>
-        <div id="sing-bars" class="sing-bars" aria-hidden="true"></div>
+        <div class="sing-meta">
+          <div class="sing-meta-title">
+            <strong id="sing-song-title">Happy New Year (EN + ZH)</strong>
+            <span id="sing-part-label">Su Qing + Lin Xi · 2-Voice Duet</span>
+          </div>
+          <div id="jianpu-controls" class="jianpu-controls">
+            <select id="jianpu-key" class="jianpu-key" aria-label="Key">
+              <option value="C">1=C</option>
+              <option value="F">1=F</option>
+              <option value="Bb">1=Bb</option>
+              <option value="G">1=G</option>
+            </select>
+            <label class="jianpu-auto">
+              <input id="jianpu-autosing" type="checkbox" checked>
+              <span>Auto-sing</span>
+            </label>
+            <button id="jianpu-reset" type="button" class="jianpu-reset" disabled>Reset</button>
+          </div>
+        </div>
+        <div id="sing-bars" class="sing-bars" aria-hidden="true" hidden></div>
+        <div id="jianpu-editor" class="jianpu-editor">
+          <div id="jianpu-track" class="jianpu-track" role="group" aria-label="Draggable Jianpu note bars"></div>
+          <div class="jianpu-text-row">
+            <input id="jianpu-input" type="text" class="jianpu-input" spellcheck="false" autocomplete="off" aria-label="Jianpu notation input" placeholder="1 1 5 5 | 6 6 5- 0/">
+            <button id="jianpu-apply" type="button" class="jianpu-apply">Apply</button>
+          </div>
+          <p id="jianpu-hint" class="jianpu-hint">Drag bars for pitch · Tap beat to cycle · 1-7 pitch · ' high · , low · / half · - hold · 0 rest</p>
+        </div>
       </div>
       <p class="status"><span id="sing-note" role="status">Zero-retrain singing from the same 5.1 MB trunk and Lin Xi / Su Qing 126 KiB adapters.</span> <a id="sing-save" download="mili-sing.wav" hidden>Save WAV</a></p>
       <div id="sing-presets" class="presets"></div>

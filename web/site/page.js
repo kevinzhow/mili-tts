@@ -1,5 +1,17 @@
 import { cells, loudness, rest, rested, wav } from "./reading.js";
-import { SONGS, buildSingPlan } from "./sing.js";
+import { SING_LEAD_FRAMES, SONGS, buildSingPlan, midiToHz } from "./sing.js";
+import {
+  DURATION_CYCLE,
+  KEYS,
+  buildDiatonicChords,
+  buildDiatonicHarmony,
+  formatBeatBadge,
+  getScaleSteps,
+  midiToJianpu,
+  parseJianpu,
+  serializeJianpu,
+  splitLyricsForDisplay,
+} from "./jianpu.js";
 
 const $ = (id) => document.getElementById(id);
 const form = $("speak"), field = $("text"), button = $("go"), rice = $("rice"), note = $("note"), save = $("save");
@@ -10,6 +22,9 @@ const singNote = $("sing-note"), singSave = $("sing-save"), singBars = $("sing-b
 const singBpm = $("sing-bpm"), singBpmValue = $("sing-bpm-value"), singBacking = $("sing-backing");
 const singVoices = $("sing-voices"), singDuoBadge = $("sing-duo-badge");
 const singSongTitle = $("sing-song-title"), singPartLabel = $("sing-part-label"), singPresets = $("sing-presets");
+const jianpuControls = $("jianpu-controls"), jianpuEditor = $("jianpu-editor"), jianpuTrack = $("jianpu-track");
+const jianpuKey = $("jianpu-key"), jianpuAutosing = $("jianpu-autosing"), jianpuReset = $("jianpu-reset");
+const jianpuInput = $("jianpu-input"), jianpuApply = $("jianpu-apply");
 
 const FRAMES_A_GRAIN = 3;
 const lang = document.documentElement.lang === "en" ? "en" : "zh";
@@ -246,8 +261,21 @@ for (const [id, print] of [["speed", (v) => words.speed(v.toFixed(1))], ["pitch"
 }
 
 // ---------------------------------------------------------------------------
-// Sing mode (suqing and linxi only)
+// Sing mode (suqing and linxi only) + Interactive "傻瓜简谱" (Foolproof Jianpu)
 // ---------------------------------------------------------------------------
+const KEY_TONICS = Object.fromEntries(KEYS.map((k) => [k.id, k.tonic]));
+let editor = {
+  key: "F",
+  tonic: 65,
+  lead: [],
+  harmony: [],
+  beats: [],
+  chords: [],
+  edited: false,
+};
+let autoSingTimer = null;
+let lastChimeTime = 0;
+
 function selectedSingKind() {
   return singForm.querySelector('input[name="sing-kind"]:checked')?.value ?? "duet";
 }
@@ -256,9 +284,43 @@ function selectedSingVoice() {
   return singForm.querySelector('input[name="sing-voice"]:checked')?.value ?? "linxi";
 }
 
+function playChime(midi) {
+  if (!midi || midi <= 0) return;
+  const nowMs = performance.now();
+  if (nowMs - lastChimeTime < 35) return;
+  lastChimeTime = nowMs;
+  try {
+    context ??= new AudioContext();
+    if (context.state === "suspended") context.resume().catch(() => {});
+    const t0 = context.currentTime;
+    const hz = midiToHz(midi);
+    const osc1 = context.createOscillator();
+    const osc2 = context.createOscillator();
+    const gain = context.createGain();
+    const overtone = context.createGain();
+    osc1.type = "sine";
+    osc1.frequency.setValueAtTime(hz, t0);
+    osc2.type = "triangle";
+    osc2.frequency.setValueAtTime(hz * 2, t0);
+    overtone.gain.setValueAtTime(0.22, t0);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(0.14, t0 + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.19);
+    osc1.connect(gain);
+    osc2.connect(overtone);
+    overtone.connect(gain);
+    gain.connect(context.destination);
+    osc1.start(t0);
+    osc2.start(t0);
+    osc1.stop(t0 + 0.2);
+    osc2.stop(t0 + 0.2);
+  } catch { /* AudioContext blocked before gesture */ }
+}
+
 function syncSingControls() {
   const kind = selectedSingKind();
   const isPair = kind === "duet" || kind === "canon";
+  const isRap = kind === "rap";
   singVoices.hidden = isPair;
   singDuoBadge.hidden = !isPair;
   if (isPair) singDuoBadge.textContent = words.duoBadge[kind];
@@ -267,6 +329,11 @@ function syncSingControls() {
   singPartLabel.textContent = isPair
     ? `${words.voices.suqing} + ${words.voices.linxi} · ${words.forms[kind]}`
     : `${vName} · ${words.forms[kind]}`;
+
+  singBars.hidden = !isRap;
+  jianpuControls.hidden = isRap;
+  jianpuEditor.hidden = isRap;
+  if (isRap && !singBars.firstChild) renderIdleBars();
 }
 
 function renderIdleBars(count = 48) {
@@ -278,7 +345,286 @@ function renderIdleBars(count = 48) {
   }
 }
 
+function updateDerivedHarmony() {
+  if (!editor.edited) {
+    editor.harmony = [...currentSong.harmony];
+    editor.chords = currentSong.chords;
+    return;
+  }
+  editor.harmony = buildDiatonicHarmony(editor.lead, editor.tonic);
+  editor.chords = buildDiatonicChords(editor.lead, editor.beats, editor.tonic, currentSong.beatsPerBar ?? 4);
+}
+
+function barHeightForMidi(midi, steps) {
+  if (!midi || midi <= 0) return 8;
+  const minM = steps[0]?.midi ?? 55;
+  const maxM = steps[steps.length - 1]?.midi ?? 74;
+  const t = Math.max(0, Math.min(1, (midi - minM) / Math.max(1, maxM - minM)));
+  return Math.round(20 + t * 66);
+}
+
+function fillDegreeLabel(el, info) {
+  el.replaceChildren();
+  if (info.rest) {
+    el.textContent = "0";
+    return;
+  }
+  el.append(document.createTextNode(`${info.accidental}${info.degree}`));
+  if (info.octave > 0) {
+    const dot = document.createElement("i");
+    dot.className = "dot-hi";
+    el.append(dot);
+  } else if (info.octave < 0) {
+    const dot = document.createElement("i");
+    dot.className = "dot-lo";
+    el.append(dot);
+  }
+}
+
+function updateBarVisual(col, index, steps) {
+  const midi = editor.lead[index] ?? 0;
+  const info = midiToJianpu(midi, editor.tonic);
+  col.classList.toggle("is-rest", info.rest);
+  col.dataset.midi = String(midi);
+  col.dataset.jianpu = info.ascii;
+  const degEl = col.querySelector(".jp-deg");
+  const barEl = col.querySelector(".jp-bar");
+  if (degEl) fillDegreeLabel(degEl, info);
+  if (barEl) barEl.style.height = `${barHeightForMidi(midi, steps)}px`;
+}
+
+function syncJianpuTextFromState() {
+  jianpuInput.value = serializeJianpu(editor.lead, editor.beats, editor.tonic, currentSong.beatsPerBar ?? 4);
+  jianpuInput.classList.remove("invalid");
+  jianpuReset.disabled = !editor.edited;
+}
+
+function syncLyricLabels() {
+  const syllables = splitLyricsForDisplay(singLyrics.value);
+  let sylIdx = 0;
+  const cols = jianpuTrack.querySelectorAll(".jp-col");
+  for (let i = 0; i < cols.length; i++) {
+    const lyrEl = cols[i].querySelector(".jp-lyr");
+    if (!lyrEl) continue;
+    const isRest = !editor.lead[i] || editor.lead[i] <= 0;
+    lyrEl.textContent = isRest ? "·" : (syllables[sylIdx++] ?? "·");
+  }
+}
+
+function scheduleAutoSing(force = false) {
+  if (autoSingTimer) clearTimeout(autoSingTimer);
+  if (!ready || selectedSingKind() === "rap") return;
+  if (!force && !jianpuAutosing.checked) return;
+  autoSingTimer = setTimeout(() => {
+    autoSingTimer = null;
+    startSingSynthesis(true);
+  }, 180);
+}
+
+function renderJianpuTrack() {
+  const steps = getScaleSteps(editor.tonic);
+  const syllables = splitLyricsForDisplay(singLyrics.value);
+  const barSize = currentSong.beatsPerBar ?? 4;
+  let sylIdx = 0;
+  let accBeats = 0;
+
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < editor.lead.length; i++) {
+    const midi = editor.lead[i] ?? 0;
+    const dur = editor.beats[i] ?? 1.0;
+    const info = midiToJianpu(midi, editor.tonic);
+
+    const col = document.createElement("div");
+    col.className = "jp-col";
+    if (dur <= 0.55) col.classList.add("w-short");
+    else if (dur >= 1.95) col.classList.add("w-xlong");
+    else if (dur >= 1.35) col.classList.add("w-long");
+    if (info.rest) col.classList.add("is-rest");
+    col.dataset.index = String(i);
+    col.dataset.midi = String(midi);
+    col.dataset.jianpu = info.ascii;
+
+    accBeats += Math.round(dur * 4) / 4;
+    if (i < editor.lead.length - 1 && accBeats >= barSize - 1e-6) {
+      col.classList.add("bar-end");
+      accBeats = accBeats % barSize;
+      if (accBeats > barSize - 1e-6) accBeats = 0;
+    }
+
+    const lane = document.createElement("div");
+    lane.className = "jp-lane";
+    const degEl = document.createElement("span");
+    degEl.className = "jp-deg";
+    fillDegreeLabel(degEl, info);
+    const barEl = document.createElement("div");
+    barEl.className = "jp-bar";
+    barEl.style.height = `${barHeightForMidi(midi, steps)}px`;
+    lane.append(degEl, barEl);
+
+    // Tactile vertical drag with scale snapping + instant piano chime
+    const applyPointerPitch = (clientY) => {
+      const rect = lane.getBoundingClientRect();
+      const rel = (rect.bottom - clientY) / Math.max(1, rect.height);
+      let nextMidi;
+      if (rel < 0.11) {
+        nextMidi = 0;
+      } else {
+        const norm = Math.max(0, Math.min(1, (rel - 0.11) / 0.81));
+        const stepIdx = Math.round(norm * (steps.length - 1));
+        nextMidi = steps[stepIdx].midi;
+      }
+      if (nextMidi !== editor.lead[i]) {
+        const wasRest = !editor.lead[i] || editor.lead[i] <= 0;
+        const nowRest = !nextMidi || nextMidi <= 0;
+        editor.lead[i] = nextMidi;
+        updateBarVisual(col, i, steps);
+        if (wasRest !== nowRest) syncLyricLabels();
+        if (nextMidi > 0) playChime(nextMidi);
+        return true;
+      }
+      return false;
+    };
+
+    let dragging = false;
+    let changed = false;
+    lane.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      dragging = true;
+      changed = false;
+      col.classList.add("dragging");
+      try { lane.setPointerCapture(e.pointerId); } catch {}
+      if (applyPointerPitch(e.clientY)) changed = true;
+      else if (editor.lead[i] > 0) playChime(editor.lead[i]);
+    });
+    lane.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      if (applyPointerPitch(e.clientY)) changed = true;
+    });
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      col.classList.remove("dragging");
+      try { lane.releasePointerCapture(e.pointerId); } catch {}
+      if (changed) {
+        editor.edited = true;
+        updateDerivedHarmony();
+        syncJianpuTextFromState();
+        scheduleAutoSing();
+      }
+    };
+    lane.addEventListener("pointerup", endDrag);
+    lane.addEventListener("pointercancel", endDrag);
+
+    const lyrEl = document.createElement("span");
+    lyrEl.className = "jp-lyr";
+    lyrEl.textContent = info.rest ? "·" : (syllables[sylIdx++] ?? "·");
+
+    const durBtn = document.createElement("button");
+    durBtn.type = "button";
+    durBtn.className = "jp-dur";
+    durBtn.textContent = formatBeatBadge(dur);
+    durBtn.title = lang === "zh" ? "点击切换时值" : "Tap to cycle duration";
+    durBtn.onclick = () => {
+      const q = Math.round((editor.beats[i] ?? 1.0) * 4) / 4;
+      const curIdx = DURATION_CYCLE.findIndex((v) => Math.abs(v - q) < 0.01);
+      const nextDur = DURATION_CYCLE[(curIdx + 1) % DURATION_CYCLE.length];
+      editor.beats[i] = nextDur;
+      editor.edited = true;
+      updateDerivedHarmony();
+      renderJianpuTrack();
+      syncJianpuTextFromState();
+      if (editor.lead[i] > 0) playChime(editor.lead[i]);
+      scheduleAutoSing();
+    };
+
+    col.append(lane, lyrEl, durBtn);
+    frag.append(col);
+  }
+  jianpuTrack.replaceChildren(frag);
+}
+
+function loadSongIntoEditor(song) {
+  const key = song.key ?? "C";
+  editor = {
+    key,
+    tonic: KEY_TONICS[key] ?? 60,
+    lead: [...song.lead],
+    harmony: [...song.harmony],
+    beats: [...song.beats],
+    chords: song.chords,
+    edited: false,
+  };
+  jianpuKey.value = key;
+  renderJianpuTrack();
+  syncJianpuTextFromState();
+}
+
+function applyJianpuText(triggerSynthesis = false) {
+  const parsed = parseJianpu(jianpuInput.value, editor.tonic);
+  if (!parsed.valid) {
+    jianpuInput.classList.add("invalid");
+    return false;
+  }
+  jianpuInput.classList.remove("invalid");
+  editor.lead = parsed.midi;
+  editor.beats = parsed.beats;
+  editor.edited = true;
+  updateDerivedHarmony();
+  renderJianpuTrack();
+  jianpuReset.disabled = false;
+  if (triggerSynthesis) {
+    syncJianpuTextFromState();
+    scheduleAutoSing(true);
+  }
+  return true;
+}
+
+jianpuInput.addEventListener("input", () => {
+  applyJianpuText(false);
+});
+jianpuInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    applyJianpuText(true);
+  }
+});
+jianpuApply.addEventListener("click", () => {
+  applyJianpuText(true);
+});
+
+jianpuKey.addEventListener("change", () => {
+  const newKey = jianpuKey.value;
+  const newTonic = KEY_TONICS[newKey] ?? 60;
+  const currentText = serializeJianpu(editor.lead, editor.beats, editor.tonic, currentSong.beatsPerBar ?? 4);
+  editor.key = newKey;
+  editor.tonic = newTonic;
+  const reparsed = parseJianpu(currentText, newTonic);
+  if (reparsed.valid) {
+    editor.lead = reparsed.midi;
+    editor.beats = reparsed.beats;
+  }
+  editor.edited = true;
+  updateDerivedHarmony();
+  renderJianpuTrack();
+  syncJianpuTextFromState();
+  const firstNote = editor.lead.find((m) => m > 0);
+  if (firstNote) playChime(firstNote);
+  scheduleAutoSing();
+});
+
+jianpuReset.addEventListener("click", () => {
+  if (autoSingTimer) { clearTimeout(autoSingTimer); autoSingTimer = null; }
+  singLyrics.value = currentSong.lyrics;
+  loadSongIntoEditor(currentSong);
+  scheduleAutoSing();
+});
+
+singLyrics.addEventListener("input", () => {
+  if (selectedSingKind() !== "rap") syncLyricLabels();
+});
+
 function selectSong(song) {
+  if (autoSingTimer) { clearTimeout(autoSingTimer); autoSingTimer = null; }
   currentSong = song;
   singLyrics.value = song.lyrics;
   singBpm.value = String(song.bpm);
@@ -290,6 +636,7 @@ function selectSong(song) {
   for (const btn of singPresets.querySelectorAll("button")) {
     btn.classList.toggle("active", btn.dataset.song === song.id);
   }
+  loadSongIntoEditor(song);
   syncSingControls();
   renderIdleBars();
 }
@@ -328,16 +675,27 @@ function heardSing(data) {
     singSave.download = `mili-${currentSong.id}-${selectedSingKind()}.wav`;
     singSave.hidden = false;
 
-    const barsCount = 56;
-    const chunkSize = Math.max(1, Math.floor(audio.length / barsCount));
-    const loud = loudness(audio, chunkSize).slice(0, barsCount);
-    singBars.replaceChildren();
-    singRun.bars = loud.map((v) => {
-      const s = document.createElement("s");
-      s.style.height = `${Math.round(8 + v * 46)}px`;
-      singBars.append(s);
-      return s;
-    });
+    if (singRun.kind === "rap") {
+      const barsCount = 56;
+      const chunkSize = Math.max(1, Math.floor(audio.length / barsCount));
+      const loud = loudness(audio, chunkSize).slice(0, barsCount);
+      singBars.replaceChildren();
+      singRun.bars = loud.map((v) => {
+        const s = document.createElement("s");
+        s.style.height = `${Math.round(8 + v * 46)}px`;
+        singBars.append(s);
+        return s;
+      });
+    } else {
+      const secPerBeat = 60 / singRun.bpm;
+      let cursor = (SING_LEAD_FRAMES * hop) / sampleRate;
+      singRun.noteRanges = singRun.beats.map((b) => {
+        const start = cursor;
+        cursor += (b || 0.5) * secPerBeat;
+        return [start, cursor];
+      });
+      singRun.cols = Array.from(jianpuTrack.querySelectorAll(".jp-col"));
+    }
 
     const buffer = context.createBuffer(1, audio.length, sampleRate);
     buffer.copyToChannel(audio, 0);
@@ -355,11 +713,22 @@ function heardSing(data) {
 function drawSing() {
   if (!singRun || singRun.start === undefined) return;
   const now = context.currentTime - (context.outputLatency || 0);
-  const progress = (now - singRun.start) / Math.max(singRun.seconds, 0.01);
-  const bars = singRun.bars ?? [];
-  const idx = Math.floor(progress * bars.length);
-  for (let i = 0; i < bars.length; i++) {
-    bars[i].className = i < idx ? "said" : i === idx ? "now" : "";
+  const elapsed = now - singRun.start;
+  if (singRun.kind === "rap") {
+    const progress = elapsed / Math.max(singRun.seconds, 0.01);
+    const bars = singRun.bars ?? [];
+    const idx = Math.floor(progress * bars.length);
+    for (let i = 0; i < bars.length; i++) {
+      bars[i].className = i < idx ? "said" : i === idx ? "now" : "";
+    }
+  } else {
+    const cols = singRun.cols ?? [];
+    const ranges = singRun.noteRanges ?? [];
+    for (let i = 0; i < cols.length && i < ranges.length; i++) {
+      const [s, e] = ranges[i];
+      cols[i].classList.toggle("said", elapsed >= e);
+      cols[i].classList.toggle("now", elapsed >= s && elapsed < e);
+    }
   }
   if (now > singRun.start + singRun.seconds) return finishSing();
   requestAnimationFrame(drawSing);
@@ -368,28 +737,40 @@ function drawSing() {
 function finishSing() {
   try { singRun?.source?.stop(); } catch {}
   for (const bar of singBars.querySelectorAll(".now")) bar.classList.remove("now");
+  for (const col of jianpuTrack.querySelectorAll(".now, .said")) col.classList.remove("now", "said");
   worker.postMessage({ type: "stop" });
   singRun = null;
   if (ready) singLabel(words.sing);
 }
 
-singForm.onsubmit = async (event) => {
-  event.preventDefault();
+async function startSingSynthesis(restart = false) {
   if (!ready) return;
-  if (singRun) return finishSing();
+  if (singRun) {
+    finishSing();
+    if (!restart) return;
+  }
   if (run) finish();
   context ??= new AudioContext();
   const id = ++runs;
   const kind = selectedSingKind();
   const voice = selectedSingVoice();
   const bpm = Number(singBpm.value);
-  const plan = buildSingPlan(currentSong, kind, voice, singLyrics.value, bpm);
-  singRun = { id, bars: [] };
+  const override = editor.edited && kind !== "rap"
+    ? { lead: [...editor.lead], harmony: [...editor.harmony], beats: [...editor.beats], chords: editor.chords }
+    : null;
+  const plan = buildSingPlan(currentSong, kind, voice, singLyrics.value, bpm, override);
+  singRun = { id, kind, bpm, beats: [...editor.beats], bars: [], cols: [], noteRanges: [] };
   singSave.hidden = true;
   singLabel(words.stop);
   syncSingControls();
   await context.resume();
   if (singRun?.id === id) worker.postMessage({ type: "sing", id, plan, withBacking: singBacking.checked });
+}
+
+singForm.onsubmit = async (event) => {
+  event.preventDefault();
+  if (autoSingTimer) { clearTimeout(autoSingTimer); autoSingTimer = null; }
+  await startSingSynthesis(false);
 };
 
 for (const input of singForm.querySelectorAll('input[name="sing-kind"], input[name="sing-voice"]')) {

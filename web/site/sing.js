@@ -11,6 +11,8 @@ export const SONGS = [
     subtitle: { zh: "中英双语 · 苏晴+林溪双声部合唱", en: "Bilingual · Su Qing + Lin Xi duet" },
     defaultForm: "duet",
     defaultVoice: "linxi",
+    key: "F",
+    beatsPerBar: 3,
     bpm: 108,
     lyrics: "Happy New Year, Happy New Year, Happy New Year to you all! 我们唱歌，我们跳舞，祝贺大家新年好！",
     // Key of F major (1=F4=65, 2=G4=67, 3=A4=69, 4=Bb4=70, 5=C5=72, low-7=E4=64, low-5=C4=60), 3/4 waltz
@@ -42,6 +44,8 @@ export const SONGS = [
     subtitle: { zh: "江苏民歌 · 独唱 / 双声部", en: "Chinese folk · Solo / Duet" },
     defaultForm: "solo",
     defaultVoice: "linxi",
+    key: "C",
+    beatsPerBar: 4,
     bpm: 92,
     lyrics: "好一朵美丽的茉莉花，好一朵美丽的茉莉花，芬芳美丽满枝桠，又香又白人人夸。",
     // Key of C major: 1=C4(60) 2=D4(62) 3=E4(64) 5=G4(67) 6=A4(69) 1'=C5(72)
@@ -78,6 +82,8 @@ export const SONGS = [
     subtitle: { zh: "贝多芬 · 苏晴+林溪双声部合唱", en: "Beethoven · Su Qing + Lin Xi duet" },
     defaultForm: "duet",
     defaultVoice: "linxi",
+    key: "C",
+    beatsPerBar: 4,
     bpm: 104,
     lyrics: "欢乐女神圣洁美丽，灿烂光芒照大地，我们心中充满热情，来到你的圣殿里。",
     lead: [
@@ -110,6 +116,8 @@ export const SONGS = [
     subtitle: { zh: "中英双语 · 双声部和声", en: "Bilingual · 2-voice harmony" },
     defaultForm: "duet",
     defaultVoice: "linxi",
+    key: "Bb",
+    beatsPerBar: 4,
     bpm: 100,
     lyrics: "Twinkle twinkle little star, how I wonder what you are. 一闪一闪亮晶晶，满天都是小星星。",
     // Key of Bb major so suqing harmony stays in her warm D4..Bb4 (62..70) sweet spot
@@ -139,6 +147,8 @@ export const SONGS = [
     subtitle: { zh: "双声部卡农轮唱 · 苏晴+林溪", en: "2-voice round · Su Qing + Lin Xi" },
     defaultForm: "canon",
     defaultVoice: "suqing",
+    key: "C",
+    beatsPerBar: 4,
     bpm: 112,
     lyrics: "两只老虎，两只老虎，跑得快，跑得快，一只没有眼睛，一只没有尾巴，真奇怪，真奇怪。",
     lead: [
@@ -174,6 +184,8 @@ export const SONGS = [
     subtitle: { zh: "卡点说唱 · 林溪 / 苏晴", en: "Beat-locked rap · Lin Xi / Su Qing" },
     defaultForm: "rap",
     defaultVoice: "linxi",
+    key: "C",
+    beatsPerBar: 4,
     bpm: 92,
     lyrics: [
       "一粒米大小，装下双语声音",
@@ -335,9 +347,13 @@ export function mixAndNormalize(tracks) {
 }
 
 /** Builds the synthesis plan (using only suqing and linxi) for a chosen song and form. */
-export function buildSingPlan(song, form, voice, lyrics, bpm) {
+export function buildSingPlan(song, form, voice, lyrics, bpm, override = null) {
   const safeVoice = SING_VOICES.includes(voice) ? voice : "linxi";
   const text = (lyrics || song.lyrics).trim() || song.lyrics;
+  const lead = override?.lead ?? song.lead;
+  const harmony = override?.harmony ?? song.harmony;
+  const beats = override?.beats ?? song.beats;
+  const chords = override?.chords ?? song.chords;
 
   if (form === "rap") {
     return {
@@ -353,24 +369,24 @@ export function buildSingPlan(song, form, voice, lyrics, bpm) {
     return {
       mode: "sing",
       bpm,
-      chords: song.chords,
+      chords,
       parts: [
-        { voice: "linxi", label: "linxi", text, midi: song.lead, beats: song.beats, vibrato: 0.9, seed: 11, gain: 0.58 },
-        { voice: "suqing", label: "suqing", text, midi: song.harmony, beats: song.beats, vibrato: 0.9, seed: 29, gain: 0.48 },
+        { voice: "linxi", label: "linxi", text, midi: lead, beats, vibrato: 0.9, seed: 11, gain: 0.58 },
+        { voice: "suqing", label: "suqing", text, midi: harmony, beats, vibrato: 0.9, seed: 29, gain: 0.48 },
       ],
     };
   }
 
   if (form === "canon") {
     const delay = song.canonDelayBeats ?? 4;
-    const part1Midi = [...song.lead, 0];
-    const part1Beats = [...song.beats, delay];
-    const part2Midi = [0, ...song.lead];
-    const part2Beats = [delay, ...song.beats];
+    const part1Midi = [...lead, 0];
+    const part1Beats = [...beats, delay];
+    const part2Midi = [0, ...lead];
+    const part2Beats = [delay, ...beats];
     return {
       mode: "sing",
       bpm,
-      chords: song.chords,
+      chords,
       parts: [
         { voice: "suqing", label: "suqing", text, midi: part1Midi, beats: part1Beats, vibrato: 0.85, seed: 17, gain: 0.54 },
         { voice: "linxi", label: "linxi", text, midi: part2Midi, beats: part2Beats, vibrato: 0.85, seed: 37, gain: 0.54 },
@@ -381,9 +397,9 @@ export function buildSingPlan(song, form, voice, lyrics, bpm) {
   return {
     mode: "sing",
     bpm,
-    chords: song.chords,
+    chords,
     parts: [
-      { voice: safeVoice, label: safeVoice, text, midi: song.lead, beats: song.beats, vibrato: 1.0, seed: 1, gain: 0.92 },
+      { voice: safeVoice, label: safeVoice, text, midi: lead, beats, vibrato: 1.0, seed: 1, gain: 0.92 },
     ],
   };
 }
