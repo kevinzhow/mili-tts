@@ -44,3 +44,8 @@ Upstream and third-party notices:
      for `mili-yomi-zh`
    - Montreal Forced Aligner (`mandarin_mfa` v3.0, MIT License)
      https://github.com/MontrealCorpusTools/Montreal-Forced-Aligner
+
+5. Singing-mode acoustic F0 conditioning and glottal-phase-synchronized breath
+   noise modulation (`web/wasm/src/singing.rs` and `chibi_tts_flutter` vocoder):
+   - Inspired by di404/lvdou-tts (MIT License)
+     https://github.com/di404/lvdou-tts

@@ -262,6 +262,9 @@ pub fn beat_grid_frames(beats: &[f32], bpm: f32, sample_rate: f32, hop: usize) -
     out
 }
 
+// Singing-mode acoustic log-F0 conditioning and glottal-phase-synchronized breath
+// noise modulation below are inspired by `di404/lvdou-tts`
+// (<https://github.com/di404/lvdou-tts>, MIT License).
 /// Register-adaptive acoustic log-F0 blend weight for singing (`1.0` = full clamped melody log-F0).
 const SING_ACOUSTIC_LF0_BLEND: f32 = 1.0;
 /// Lower log-F0 clamp around `model.config.pitch_reference` (200 Hz -> ~141 Hz).
