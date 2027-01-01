@@ -29,7 +29,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "chibi-core"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=d47674645dfafd134ba8099ca83a35a155a7daa0#d47674645dfafd134ba8099ca83a35a155a7daa0"
+source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=a861ec738556ac5f8b6ae939dad98c14f2124adc#a861ec738556ac5f8b6ae939dad98c14f2124adc"
 
 [[package]]
 name = "itoa"

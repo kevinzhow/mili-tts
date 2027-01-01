@@ -18,7 +18,7 @@ default = []
 neural-yomi = ["dep:chibi-core"]
 
 [dependencies]
-chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "d47674645dfafd134ba8099ca83a35a155a7daa0", optional = true }
+chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "a861ec738556ac5f8b6ae939dad98c14f2124adc", optional = true }
 jieba-rs = { version = "0.12", default-features = false }
 miniz_oxide = "0.9"
 serde = { version = "1", features = ["derive"] }
