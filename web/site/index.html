@@ -47,7 +47,10 @@
           <button id="go" disabled>下载模型</button>
         </div>
       </form>
-      <div id="rice" aria-live="off"></div>
+      <div class="speak-stage">
+        <div id="speak-mascot" class="speak-mascot"></div>
+        <div id="rice" aria-live="off"></div>
+      </div>
       <p class="status"><span id="note" role="status">第一次打开下载约 12 MB（含 5.1 MB 共享底座），切换声音仅需 126 KiB。</span> <a id="save" download="mili-tts.wav" hidden>保存 WAV</a></p>
       <div id="samples">
         <button type="button"><span data-prompt>我们的太阳系有八大行星：水星、金星、地球、火星、木星、土星、天王星和海王星。</span></button>
@@ -82,9 +85,12 @@
       </form>
       <div id="sing-viz" class="sing-viz" aria-live="off">
         <div class="sing-meta">
-          <div class="sing-meta-title">
-            <strong id="sing-song-title">《新年好》双语</strong>
-            <span id="sing-part-label">苏晴 + 林溪 · 双声部合唱</span>
+          <div class="sing-meta-left">
+            <div id="sing-mascots" class="sing-mascots"></div>
+            <div class="sing-meta-title">
+              <strong id="sing-song-title">《新年好》双语</strong>
+              <span id="sing-part-label">苏晴 + 林溪 · 双声部合唱</span>
+            </div>
           </div>
           <div id="jianpu-controls" class="jianpu-controls">
             <select id="jianpu-key" class="jianpu-key" aria-label="调号">

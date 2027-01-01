@@ -43,7 +43,10 @@
           <button id="go" disabled>Downloading</button>
         </div>
       </form>
-      <div id="rice" aria-live="off"></div>
+      <div class="speak-stage">
+        <div id="speak-mascot" class="speak-mascot"></div>
+        <div id="rice" aria-live="off"></div>
+      </div>
       <p class="status"><span id="note" role="status">The first visit downloads about 12 MB (including the 5.1 MB shared trunk). Switching voices loads only 126 KiB.</span> <a id="save" download="mili-tts.wav" hidden>Save WAV</a></p>
       <div id="samples">
         <button type="button"><span data-prompt>Have you ever noticed how quiet the city feels right after an evening summer rain?</span><small>English yes/no question with natural rising intonation.</small></button>
@@ -78,9 +81,12 @@
       </form>
       <div id="sing-viz" class="sing-viz" aria-live="off">
         <div class="sing-meta">
-          <div class="sing-meta-title">
-            <strong id="sing-song-title">Happy New Year (EN + ZH)</strong>
-            <span id="sing-part-label">Su Qing + Lin Xi · 2-Voice Duet</span>
+          <div class="sing-meta-left">
+            <div id="sing-mascots" class="sing-mascots"></div>
+            <div class="sing-meta-title">
+              <strong id="sing-song-title">Happy New Year (EN + ZH)</strong>
+              <span id="sing-part-label">Su Qing + Lin Xi · 2-Voice Duet</span>
+            </div>
           </div>
           <div id="jianpu-controls" class="jianpu-controls">
             <select id="jianpu-key" class="jianpu-key" aria-label="Key">

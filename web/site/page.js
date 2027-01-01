@@ -1,5 +1,6 @@
 import { cells, loudness, rest, rested, wav } from "./reading.js";
 import { SING_LEAD_FRAMES, SONGS, buildSingPlan, midiToHz } from "./sing.js";
+import { analyzeVisemes, createMascot, sampleVisemeTrack } from "./mascot.js";
 import {
   DURATION_CYCLE,
   KEYS,
@@ -25,6 +26,7 @@ const singSongTitle = $("sing-song-title"), singPartLabel = $("sing-part-label")
 const jianpuControls = $("jianpu-controls"), jianpuEditor = $("jianpu-editor"), jianpuTrack = $("jianpu-track");
 const jianpuKey = $("jianpu-key"), jianpuAutosing = $("jianpu-autosing"), jianpuReset = $("jianpu-reset");
 const jianpuInput = $("jianpu-input"), jianpuApply = $("jianpu-apply");
+const speakMascotEl = $("speak-mascot"), singMascotsEl = $("sing-mascots");
 
 const FRAMES_A_GRAIN = 3;
 const lang = document.documentElement.lang === "en" ? "en" : "zh";
@@ -72,6 +74,12 @@ const worker = new Worker("worker.js", { type: "module" });
 let sampleRate = 24000, hop = 256, ready = false;
 let context = null, run = null, singRun = null, runs = 0;
 let currentSong = SONGS[0]; // Default to Happy New Year bilingual 2-voice duet in Sing mode
+
+// Official animated rice-grain mascots
+const speakMascot = createMascot({ variant: "classic", baseTilt: 8 });
+speakMascotEl?.append(speakMascot.el);
+const singMascotMap = new Map();
+let singMascotSignature = "";
 
 const label = (text, disabled = false) => { button.textContent = text; button.disabled = disabled; };
 const singLabel = (text, disabled = false) => { singGo.textContent = text; singGo.disabled = disabled; };
@@ -131,6 +139,7 @@ function heard(data) {
     run.took += took;
     run.made += data.audio.length / sampleRate;
     run.audio.push(audio);
+    run.sentences[index].visemes = analyzeVisemes(audio, sampleRate);
     fill(run.sentences[index], audio, durations);
     play(run.sentences[index], audio);
     const seconds = run.audio.reduce((sum, part) => sum + part.length, 0) / sampleRate;
@@ -211,11 +220,18 @@ function play(sentence, audio) {
 function draw() {
   if (!run) return;
   const now = context.currentTime - (context.outputLatency || 0);
+  let activeSentence = null;
   for (const sentence of run.sentences) {
     if (sentence.start === undefined) break;
     const at = Math.floor(((now - sentence.start) * sampleRate) / hop / FRAMES_A_GRAIN);
     for (; (sentence.said ??= 0) <= at && sentence.said < sentence.grains.length; sentence.said++) sentence.grains[sentence.said].className = "said";
     for (const part of sentence.parts) part.box.classList.toggle("now", at >= part.from && at < part.to && now < sentence.start + sentence.seconds);
+    if (now >= sentence.start && now < sentence.start + sentence.seconds) activeSentence = sentence;
+  }
+  if (activeSentence?.visemes) {
+    speakMascot.setFrame(sampleVisemeTrack(activeSentence.visemes, now - activeSentence.start), { singing: false, bpm: 96 });
+  } else {
+    speakMascot.setIdle();
   }
   if (run.complete && now > run.end) return finish();
   requestAnimationFrame(draw);
@@ -224,6 +240,7 @@ function draw() {
 function finish() {
   for (const source of run?.sources ?? []) { try { source.stop(); } catch {} }
   for (const box of rice.querySelectorAll(".now")) box.classList.remove("now");
+  speakMascot.setIdle();
   if (run?.fetching) note.textContent = words.ready;
   worker.postMessage({ type: "stop" });
   run = null;
@@ -317,6 +334,44 @@ function playChime(midi) {
   } catch { /* AudioContext blocked before gesture */ }
 }
 
+function syncSingMascots() {
+  if (!singMascotsEl) return;
+  const kind = selectedSingKind();
+  const isPair = kind === "duet" || kind === "canon";
+  const voice = selectedSingVoice();
+  const sig = isPair ? `pair:${kind}` : `single:${voice}`;
+  if (sig === singMascotSignature) return;
+  singMascotSignature = sig;
+
+  for (const m of singMascotMap.values()) m.destroy();
+  singMascotMap.clear();
+  singMascotsEl.replaceChildren();
+
+  if (isPair) {
+    const linxi = createMascot({ variant: "linxi", label: words.voices.linxi, baseTilt: 8 });
+    linxi.el.dataset.voice = "linxi";
+    const suqing = createMascot({ variant: "suqing", label: words.voices.suqing, baseTilt: -6 });
+    suqing.el.dataset.voice = "suqing";
+    singMascotMap.set("linxi", linxi);
+    singMascotMap.set("suqing", suqing);
+    singMascotsEl.append(linxi.el, suqing.el);
+  } else {
+    const solo = createMascot({ variant: voice === "suqing" ? "suqing" : "linxi", label: "", baseTilt: 8 });
+    solo.el.dataset.voice = voice;
+    singMascotMap.set(voice, solo);
+    singMascotsEl.append(solo.el);
+  }
+}
+
+function reactLeadMascot(midi, steps) {
+  if (!midi || midi <= 0) return;
+  const target = singMascotMap.get("linxi") ?? singMascotMap.values().next().value;
+  if (!target) return;
+  const minM = steps?.[0]?.midi ?? 55;
+  const maxM = steps?.[steps.length - 1]?.midi ?? 74;
+  target.reactToPitch(midi, minM, maxM);
+}
+
 function syncSingControls() {
   const kind = selectedSingKind();
   const isPair = kind === "duet" || kind === "canon";
@@ -330,6 +385,7 @@ function syncSingControls() {
     ? `${words.voices.suqing} + ${words.voices.linxi} · ${words.forms[kind]}`
     : `${vName} · ${words.forms[kind]}`;
 
+  syncSingMascots();
   singBars.hidden = !isRap;
   jianpuControls.hidden = isRap;
   jianpuEditor.hidden = isRap;
@@ -479,7 +535,10 @@ function renderJianpuTrack() {
         editor.lead[i] = nextMidi;
         updateBarVisual(col, i, steps);
         if (wasRest !== nowRest) syncLyricLabels();
-        if (nextMidi > 0) playChime(nextMidi);
+        if (nextMidi > 0) {
+          playChime(nextMidi);
+          reactLeadMascot(nextMidi, steps);
+        }
         return true;
       }
       return false;
@@ -494,7 +553,10 @@ function renderJianpuTrack() {
       col.classList.add("dragging");
       try { lane.setPointerCapture(e.pointerId); } catch {}
       if (applyPointerPitch(e.clientY)) changed = true;
-      else if (editor.lead[i] > 0) playChime(editor.lead[i]);
+      else if (editor.lead[i] > 0) {
+        playChime(editor.lead[i]);
+        reactLeadMascot(editor.lead[i], steps);
+      }
     });
     lane.addEventListener("pointermove", (e) => {
       if (!dragging) return;
@@ -533,7 +595,10 @@ function renderJianpuTrack() {
       updateDerivedHarmony();
       renderJianpuTrack();
       syncJianpuTextFromState();
-      if (editor.lead[i] > 0) playChime(editor.lead[i]);
+      if (editor.lead[i] > 0) {
+        playChime(editor.lead[i]);
+        reactLeadMascot(editor.lead[i], getScaleSteps(editor.tonic));
+      }
       scheduleAutoSing();
     };
 
@@ -666,7 +731,8 @@ function heardSing(data) {
   } else if (data.type === "sing-progress") {
     singNote.textContent = words.singStep(data.step, data.total, words.voices[data.voice] ?? data.voice);
   } else if (data.type === "sing-audio") {
-    const { audio, took } = data;
+    const { audio, visemes, took } = data;
+    singRun.visemes = visemes ?? [];
     const seconds = audio.length / sampleRate;
     const rtf = Math.max(1, Math.round((seconds * 1000) / Math.max(took, 1)));
     singNote.textContent = words.singTook(seconds.toFixed(1), Math.round(took), rtf);
@@ -730,6 +796,10 @@ function drawSing() {
       cols[i].classList.toggle("now", elapsed >= s && elapsed < e);
     }
   }
+  const singingMode = singRun.kind !== "rap";
+  for (const { voice, track } of singRun.visemes ?? []) {
+    singMascotMap.get(voice)?.setFrame(sampleVisemeTrack(track, elapsed), { singing: singingMode, bpm: singRun.bpm });
+  }
   if (now > singRun.start + singRun.seconds) return finishSing();
   requestAnimationFrame(drawSing);
 }
@@ -738,6 +808,7 @@ function finishSing() {
   try { singRun?.source?.stop(); } catch {}
   for (const bar of singBars.querySelectorAll(".now")) bar.classList.remove("now");
   for (const col of jianpuTrack.querySelectorAll(".now, .said")) col.classList.remove("now", "said");
+  for (const m of singMascotMap.values()) m.setIdle();
   worker.postMessage({ type: "stop" });
   singRun = null;
   if (ready) singLabel(words.sing);

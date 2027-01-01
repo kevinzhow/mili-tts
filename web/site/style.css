@@ -48,10 +48,21 @@ output { min-width: 4.2em; font-variant-numeric: tabular-nums }
 #go:disabled, #sing-go:disabled { background: #dbe5df; color: var(--soft); cursor: default }
 
 .sing-viz { min-height: 112px; margin-top: 22px; padding: 14px 18px 16px; border-radius: 16px; background: rgb(18 75 52 / .55) }
-.sing-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; margin-bottom: 10px }
-.sing-meta-title { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline }
-.sing-meta strong { font-size: 19px; color: var(--grain) }
-.sing-meta span { font-size: 14px; color: #cfe3d8 }
+.sing-meta { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; justify-content: space-between; margin-bottom: 10px }
+.sing-meta-left { display: flex; align-items: center; gap: 12px; min-width: 0 }
+.sing-mascots { display: flex; align-items: flex-end; gap: 10px; flex-shrink: 0 }
+.sing-meta-title { display: flex; flex-direction: column; gap: 2px; min-width: 0 }
+.sing-meta strong { font-size: 19px; line-height: 1.25; color: var(--grain) }
+.sing-meta span { font-size: 14px; line-height: 1.35; color: #cfe3d8 }
+
+.mili-mascot { display: inline-flex; flex-direction: column; align-items: center; flex-shrink: 0; user-select: none }
+.mili-mascot-svg { display: block; overflow: visible }
+.mili-mascot-name { margin-top: -2px; font-size: 11px; font-weight: 800; line-height: 1.1; letter-spacing: .01em; color: #dcece3 }
+.mili-mascot.is-active .mili-mascot-name { color: var(--husk) }
+.speak-stage { display: flex; align-items: flex-start; gap: 14px; margin-top: 22px; padding: 14px 18px; border-radius: 16px; background: rgb(18 75 52 / .42); min-height: 132px }
+.speak-mascot { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; padding-top: 2px }
+.speak-mascot .mili-mascot-svg { width: 76px; height: 98px }
+.sing-mascots .mili-mascot-svg { width: 66px; height: 84px }
 .sing-bars { display: flex; align-items: flex-end; gap: 3px; height: 54px }
 .sing-bars[hidden] { display: none }
 .sing-bars s { flex: 1; min-width: 3px; max-width: 10px; border-radius: 4px; background: #5c9a7f; transition: background .08s }
@@ -116,7 +127,7 @@ output { min-width: 4.2em; font-variant-numeric: tabular-nums }
 .presets button.active { background: var(--grain); color: var(--field) }
 .presets button.active small { color: var(--soft) }
 
-#rice { min-height: 148px; margin-top: 26px }
+#rice { flex: 1; min-width: 0; min-height: 98px; margin-top: 0 }
 #rice p { display: flex; flex-wrap: wrap; gap: 10px 9px; margin: 0 0 14px }
 .cell { display: grid; justify-items: center; grid-template-rows: 22px 70px auto }
 .cell i { font: 600 15px/22px system-ui, "PingFang SC", "Noto Sans", sans-serif; color: #cfe3d8 }
@@ -148,7 +159,12 @@ footer { padding-block: 56px 40px; color: var(--soft); font-size: 15px }
   #go, #sing-go { width: 100%; margin: 4px 0 0 }
   .controls { gap: 8px 14px }
   .stage-head { align-items: flex-start }
+  .speak-stage { gap: 10px; padding: 12px }
+  .speak-mascot .mili-mascot-svg { width: 52px; height: 66px }
   .sing-viz { padding: 12px 12px 14px }
+  .sing-meta-left { gap: 8px }
+  .sing-mascots { gap: 6px }
+  .sing-mascots .mili-mascot-svg { width: 50px; height: 64px }
   .jianpu-controls { width: 100%; justify-content: flex-start }
   .figure { display: block; overflow-x: auto }
   .figure img { width: 900px; max-width: none }

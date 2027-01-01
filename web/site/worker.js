@@ -1,5 +1,6 @@
 // Runs the bilingual ZH-EN frontends, mili-yomi-zh, frozen trunk, and FiLM voice adapters off the main thread.
 import { SING_LEAD_FRAMES, SING_VOICES, mixAndNormalize, synthChordBacking, synthRapBeat } from "./sing.js";
+import { analyzeVisemes } from "./mascot.js";
 
 // A function with one relaxed SIMD instruction validates only where the browser has relaxed SIMD.
 const relaxed = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 15, 1, 13, 0,
@@ -137,6 +138,7 @@ async function sing({ id, plan, withBacking }) {
     const speech = mili.rap_lines(plan.text, plan.bpm, handle, plan.seed ?? 77);
     const vocal = speech.audio();
     speech.free();
+    const visemes = [{ voice: plan.voice, track: analyzeVisemes(vocal, sr) }];
     const tracks = [{ audio: vocal, gain: 0.88 }];
     if (withBacking) {
       const totalBeats = Math.ceil((vocal.length / sr) / (60 / plan.bpm));
@@ -144,11 +146,12 @@ async function sing({ id, plan, withBacking }) {
     }
     const audio = mixAndNormalize(tracks);
     if (current !== id) return;
-    postMessage({ type: "sing-audio", id, audio, took: performance.now() - t0 }, [audio.buffer]);
+    postMessage({ type: "sing-audio", id, audio, visemes, took: performance.now() - t0 }, [audio.buffer]);
     return;
   }
 
   const tracks = [];
+  const visemes = [];
   const total = plan.parts.length;
   for (let i = 0; i < total; i++) {
     const part = plan.parts[i];
@@ -167,6 +170,7 @@ async function sing({ id, plan, withBacking }) {
     );
     const audio = speech.audio();
     speech.free();
+    visemes.push({ voice: part.voice, track: analyzeVisemes(audio, sr) });
     tracks.push({ audio, gain: part.gain ?? 0.6 });
     await new Promise((resolve) => setTimeout(resolve));
     if (current !== id) return;
@@ -182,7 +186,7 @@ async function sing({ id, plan, withBacking }) {
   }
   const audio = mixAndNormalize(tracks);
   if (current !== id) return;
-  postMessage({ type: "sing-audio", id, audio, took: performance.now() - t0 }, [audio.buffer]);
+  postMessage({ type: "sing-audio", id, audio, visemes, took: performance.now() - t0 }, [audio.buffer]);
 }
 
 const failed = (id) => (error) => postMessage({ type: "error", id, message: error?.message ?? String(error) });
