@@ -781,10 +781,83 @@ fn build_singing_f0(
     f0
 }
 
-/// Synthesizes rhythm-locked rap lines on a 16th-note grid at `bpm`.
+/// Fixed `<bos>`, `<eos>`, and internal breath frame counts for clause-level rap pockets.
+pub const RAP_LEAD_FRAMES: usize = 2;
+pub const RAP_TRAIL_FRAMES: usize = 3;
+const RAP_MID_PAUSE_FRAMES: usize = 4;
+
+/// Splits rap lyrics into rhythmic clauses (half-bars) on newlines and punctuation.
+fn split_rap_clauses(text: &str) -> Vec<String> {
+    let mut clauses = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        for part in line.split(|c| matches!(c, '，' | ',' | '、' | '；' | ';' | '！' | '!' | '？' | '?' | '。' | '.' | '/')) {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                clauses.push(trimmed.to_string());
+            }
+        }
+    }
+    clauses
+}
+
+/// Plans natural, unstretched durations for one rap clause inside its beat pocket.
 ///
-/// Preserves the model's natural Mandarin tone contour and English stress prosody (`pitch_range = 1.15`)
-/// while locking every bar's downbeat and inner syllable pockets to the musical grid.
+/// Short clauses keep their natural `1.0x` predicted durations so the remaining time until the
+/// next Beat 1 / Beat 3 downbeat becomes a crisp musical breath pocket. Dense clauses that exceed
+/// `(clause_beats - 0.25) * frames_per_beat` are smoothly compressed so the next clause still
+/// punches squarely on the downbeat.
+fn plan_rap_clause_durations(
+    syms: &[String],
+    predicted: &[usize],
+    clause_beats: f32,
+    frames_per_beat: f32,
+) -> Vec<usize> {
+    let mut durs = predicted.to_vec();
+    if durs.len() < 2 {
+        return durs;
+    }
+    let last = durs.len() - 1;
+    durs[0] = RAP_LEAD_FRAMES;
+    durs[last] = RAP_TRAIL_FRAMES;
+
+    let mut nat_frames = 0usize;
+    for ti in 1..last {
+        let sym = syms[ti].as_str();
+        if sym == "#1" {
+            durs[ti] = 0;
+        } else if sym == "#2" {
+            durs[ti] = RAP_MID_PAUSE_FRAMES;
+            nat_frames += RAP_MID_PAUSE_FRAMES;
+        } else {
+            let d = durs[ti].max(2);
+            durs[ti] = d;
+            nat_frames += d;
+        }
+    }
+
+    let max_pocket_frames = ((clause_beats - 0.25).max(0.5) * frames_per_beat).round() as usize;
+    if nat_frames > max_pocket_frames && nat_frames > 0 {
+        let scale = max_pocket_frames as f32 / nat_frames as f32;
+        for ti in 1..last {
+            if durs[ti] == 0 {
+                continue;
+            }
+            if syms[ti] == "#2" {
+                durs[ti] = ((durs[ti] as f32 * scale).round() as usize).clamp(1, RAP_MID_PAUSE_FRAMES);
+            } else {
+                durs[ti] = ((durs[ti] as f32 * scale).round() as usize).max(2);
+            }
+        }
+    }
+
+    durs
+}
+
+/// Synthesizes rhythm-locked rap clauses anchored on Beat 1 / Beat 3 downbeats at `bpm`.
+///
+/// Uses `Model::synthesize_with_film` (NOT `synthesize_with_film_and_controls`) so `vocoder_f0`
+/// is `None` and `is_singing` stays `false`: Mandarin tones and English articulation remain
+/// 100% crisp natural speech, never stretched or opera-vocoded.
 #[allow(clippy::too_many_arguments)]
 pub fn synthesize_rap_lines(
     zh: &ZhFrontend,
@@ -801,49 +874,27 @@ pub fn synthesize_rap_lines(
         return Err("rap bpm must be finite and between 60 and 180".to_string());
     }
 
-    // Split text into rap bars by newlines first; if a single line is given, split on major punctuation.
-    let mut lines: Vec<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect();
-    if lines.len() == 1 {
-        let split: Vec<String> = lines[0]
-            .split(|c| matches!(c, '，' | '。' | '！' | '？' | ',' | '.' | ';' | '；' | '/'))
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect();
-        if split.len() > 1 {
-            lines = split;
-        }
-    }
-    if lines.is_empty() {
+    let clauses = split_rap_clauses(text);
+    if clauses.is_empty() {
         return Err("rap text must not be empty".to_string());
     }
 
     let sample_rate = model.config.sample_rate;
     let hop = model.config.hop;
     let frames_per_beat = (60.0 / bpm) * (sample_rate / hop as f32);
-    let sixteenth_frames = frames_per_beat / 4.0;
 
-    let mut bar_audios: Vec<(usize, Vec<f32>, Vec<f32>)> = Vec::with_capacity(lines.len());
+    let mut clause_audios: Vec<(usize, usize, Vec<f32>, Vec<f32>)> = Vec::with_capacity(clauses.len());
     let mut cursor_beats = 0.0f64;
 
-    for (line_idx, line) in lines.iter().enumerate() {
-        let sentences = read_sentences(zh, en, yomi, line);
+    for (clause_idx, clause) in clauses.iter().enumerate() {
+        let sentences = read_sentences(zh, en, yomi, clause);
         if sentences.is_empty() {
             continue;
         }
-        // Merge sentences within one bar line into a single token stream, preserving a single
-        // mid-bar rhythmic breath (`#2`) where the lyrics have an explicit comma/pause.
         let mut syms = vec!["<bos>".to_string()];
         let mut tones = vec![0u8];
-        let mut pause_tokens = Vec::new();
         for (si, sent) in sentences.iter().enumerate() {
-            if si > 0 {
-                pause_tokens.push(syms.len());
+            if si > 0 && !matches!(syms.last().map(String::as_str), Some("#2" | "<bos>")) {
                 syms.push("#2".to_string());
                 tones.push(0);
             }
@@ -851,7 +902,6 @@ pub fn synthesize_rap_lines(
                 let s = sent.symbols[k].as_str();
                 if matches!(s, "," | "、" | "…" | "—") {
                     if !matches!(syms.last().map(String::as_str), Some("#2" | "<bos>")) {
-                        pause_tokens.push(syms.len());
                         syms.push("#2".to_string());
                         tones.push(0);
                     }
@@ -867,35 +917,37 @@ pub fn synthesize_rap_lines(
         while syms.last().map(String::as_str) == Some("#2") {
             syms.pop();
             tones.pop();
-            pause_tokens.pop();
+        }
+        if syms.len() <= 1 {
+            continue;
         }
         syms.push("<eos>".to_string());
         tones.push(0);
 
-        // Identify syllable groups inside this bar so each syllable locks cleanly onto 16th-note slots.
-        let syl_groups = group_token_syllables(&syms, &tones);
-        let syl_count = syl_groups.len().max(1);
-
-        // Fit up to 14 syllables into 1 tight 4-beat rap bar; longer lines span 8 beats.
-        let bar_beats = if syl_count <= 14 { 4.0 } else { 8.0 };
-        let bar_frames = (bar_beats * frames_per_beat).round() as usize;
-        // Leave a crisp breath at the end of Beat 4 so the next bar's Beat 1 punches in cleanly.
-        let pocket_frames = (bar_frames as f32 - sixteenth_frames * 1.25)
-            .max(bar_frames as f32 * 0.80)
-            .round() as usize;
-        let mid_pause_frames: usize = if pause_tokens.is_empty() { 0 } else { 6 };
+        let syl_count = count_token_syllables(&syms, &tones).max(1);
+        // Short clauses (<= 9 syllables) land in 2-beat half-bars (Beat 1 / Beat 3);
+        // longer unpunctuated clauses span a 4-beat bar (or 8 beats if very long).
+        let clause_beats: f32 = if syl_count <= 9 {
+            2.0
+        } else if syl_count <= 18 {
+            4.0
+        } else {
+            8.0
+        };
 
         let ids = resolve_symbol_ids(symbols_to_id, &syms)?;
         let stress: Vec<usize> = tones.iter().map(|&t| usize::from(t)).collect();
         let options = Options {
             voice: 0,
-            speed: 1.15,
+            speed: 1.24,
             pitch_shift: 0.0,
-            pitch_range: 1.18,
-            seed: seed.wrapping_add(line_idx as u32 * 17),
+            pitch_range: 1.22,
+            seed: seed.wrapping_add(clause_idx as u32 * 17),
         };
 
-        let out = model.synthesize_with_film_and_controls::<String>(
+        // Call `synthesize_with_film` (NOT `synthesize_with_film_and_controls`) so `vocoder_f0`
+        // is `None` and `is_singing` stays strictly `false`.
+        let out = model.synthesize_with_film::<String>(
             &ids,
             &stress,
             &options,
@@ -903,98 +955,62 @@ pub fn synthesize_rap_lines(
             None,
             None,
             |predicted| {
-                let mut durs = predicted;
-                durs[0] = 3;
-                let last = durs.len() - 1;
-                durs[last] = 4;
-
-                for (ti, sym) in syms.iter().enumerate() {
-                    if sym == "#1" {
-                        durs[ti] = 0;
-                    } else if sym == "#2" {
-                        durs[ti] = if pause_tokens.contains(&ti) { mid_pause_frames } else { 0 };
-                    }
-                }
-                let pause_budget: usize = pause_tokens.len() * mid_pause_frames;
-
-                // Allocate each syllable onto the 16th-note grid proportionally to its predicted
-                // weight while quantizing syllable spans to rhythmic steps.
-                let natural_syl_frames: Vec<usize> = syl_groups
-                    .iter()
-                    .map(|g| g.indices.iter().map(|&idx| durs[idx]).sum::<usize>().max(4))
-                    .collect();
-                let natural_total: usize = natural_syl_frames.iter().sum::<usize>().max(1);
-                let target_active = pocket_frames
-                    .saturating_sub(durs[0] + durs[last] + pause_budget)
-                    .max(syl_count * 5);
-
-                let mut cum_nat = 0usize;
-                let mut prev_pos = 0usize;
-                for (gi, group) in syl_groups.iter().enumerate() {
-                    cum_nat += natural_syl_frames[gi];
-                    let raw_end = (cum_nat as f32 / natural_total as f32) * target_active as f32;
-                    let snapped = (raw_end / sixteenth_frames).round() * sixteenth_frames;
-                    let blended = (raw_end * 0.45 + snapped * 0.55).round() as usize;
-                    let target_end = if gi + 1 == syl_groups.len() {
-                        target_active
-                    } else {
-                        blended
-                            .max(prev_pos + 5)
-                            .min(target_active.saturating_sub((syl_groups.len() - gi - 1) * 5))
-                    };
-                    let syl_budget = target_end.saturating_sub(prev_pos).max(5);
-                    prev_pos = target_end;
-
-                    if group.indices.len() == 1 {
-                        durs[group.indices[0]] = syl_budget;
-                    } else {
-                        let nuc = group.nucleus;
-                        let mut cons_sum = 0usize;
-                        for &idx in &group.indices {
-                            if idx != nuc {
-                                let c = durs[idx].clamp(2, 4);
-                                durs[idx] = c;
-                                cons_sum += c;
-                            }
-                        }
-                        if cons_sum + 3 > syl_budget {
-                            for &idx in &group.indices {
-                                if idx != nuc {
-                                    durs[idx] = 2;
-                                }
-                            }
-                            cons_sum = (group.indices.len() - 1) * 2;
-                        }
-                        durs[nuc] = syl_budget.saturating_sub(cons_sum).max(3);
-                    }
-                }
-                Ok(durs)
+                Ok(plan_rap_clause_durations(
+                    &syms,
+                    &predicted,
+                    clause_beats,
+                    frames_per_beat,
+                ))
             },
-            // Keep the model's own natural speaking F0 contour so Mandarin tones remain 100% intelligible.
-            |net_f0, _| Ok(net_f0.to_vec()),
         )?;
 
-        let bar_start_frame = (cursor_beats * f64::from(frames_per_beat)).round() as usize;
-        bar_audios.push((bar_start_frame, out.audio, out.f0));
-        cursor_beats += f64::from(bar_beats);
+        let beat_frame = (cursor_beats * f64::from(frames_per_beat)).round() as usize;
+        // Anchor the first spoken phoneme (after `RAP_LEAD_FRAMES` of `<bos>`) directly onto
+        // `beat_frame`. On Beat 0 where `beat_frame < RAP_LEAD_FRAMES`, trim the excess lead frames.
+        let (place_frame, trim_frames) = if beat_frame >= RAP_LEAD_FRAMES {
+            (beat_frame - RAP_LEAD_FRAMES, 0)
+        } else {
+            (0, RAP_LEAD_FRAMES - beat_frame)
+        };
+        clause_audios.push((place_frame, trim_frames, out.audio, out.f0));
+        cursor_beats += f64::from(clause_beats);
     }
 
-    let total_frames = (cursor_beats * f64::from(frames_per_beat)).round() as usize;
+    // Pad total duration up to a full 4-beat bar boundary when appropriate so the final beat finishes cleanly.
+    let total_beats = if cursor_beats > 0.0 {
+        (cursor_beats / 4.0).ceil() * 4.0
+    } else {
+        4.0
+    };
+    let total_frames = (total_beats * f64::from(frames_per_beat)).round() as usize;
     let total_samples = total_frames * hop;
     let mut mixed = vec![0.0f32; total_samples];
     let mut full_f0 = vec![0.0f32; total_frames];
 
-    for (start_frame, audio, f0) in bar_audios {
-        let start_sample = start_frame * hop;
-        for (i, &s) in audio.iter().enumerate() {
-            if start_sample + i < mixed.len() {
-                mixed[start_sample + i] += s;
+    for (place_frame, trim_frames, audio, f0) in clause_audios {
+        let trim_samples = (trim_frames * hop).min(audio.len());
+        let slice = &audio[trim_samples..];
+        let start_sample = place_frame * hop;
+        let fade_in = if trim_samples > 0 { 64.min(slice.len()) } else { 0 };
+        for (i, &s) in slice.iter().enumerate() {
+            let dst = start_sample + i;
+            if dst >= mixed.len() {
+                break;
             }
+            let gain = if i < fade_in {
+                (i as f32 + 0.5) / fade_in as f32
+            } else {
+                1.0
+            };
+            mixed[dst] += s * gain;
         }
-        for (i, &f) in f0.iter().enumerate() {
-            if start_frame + i < full_f0.len() {
-                full_f0[start_frame + i] = f;
+        let f0_slice = &f0[trim_frames.min(f0.len())..];
+        for (i, &f) in f0_slice.iter().enumerate() {
+            let dst = place_frame + i;
+            if dst >= full_f0.len() {
+                break;
             }
+            full_f0[dst] = f;
         }
     }
 
@@ -1006,13 +1022,8 @@ pub fn synthesize_rap_lines(
     })
 }
 
-struct TokenSyllableGroup {
-    indices: Vec<usize>,
-    nucleus: usize,
-}
-
-fn group_token_syllables(syms: &[String], tones: &[u8]) -> Vec<TokenSyllableGroup> {
-    let mut groups = Vec::new();
+fn count_token_syllables(syms: &[String], tones: &[u8]) -> usize {
+    let mut count = 0usize;
     let mut i = 0usize;
     let n = syms.len();
     while i < n {
@@ -1027,41 +1038,20 @@ fn group_token_syllables(syms: &[String], tones: &[u8]) -> Vec<TokenSyllableGrou
             while i < n && is_en_phone(syms[i].as_str()) {
                 i += 1;
             }
-            let vowels: Vec<usize> = (start..i)
+            count += (start..i)
                 .filter(|&k| (6..=8).contains(&tones[k]) || is_en_vowel(syms[k].as_str()))
-                .collect();
-            if vowels.is_empty() {
-                continue;
-            }
-            let mut bounds = vec![start];
-            for pair in vowels.windows(2) {
-                let between = pair[1] - pair[0] - 1;
-                bounds.push(if between <= 1 { pair[0] + 1 } else { pair[0] + 2 });
-            }
-            bounds.push(i);
-            for (k, &v) in vowels.iter().enumerate() {
-                groups.push(TokenSyllableGroup {
-                    indices: (bounds[k]..bounds[k + 1]).collect(),
-                    nucleus: v,
-                });
-            }
+                .count();
         } else if (1..=5).contains(&t) {
-            groups.push(TokenSyllableGroup {
-                indices: vec![i],
-                nucleus: i,
-            });
+            count += 1;
             i += 1;
         } else if i + 1 < n && (1..=5).contains(&tones[i + 1]) {
-            groups.push(TokenSyllableGroup {
-                indices: vec![i, i + 1],
-                nucleus: i + 1,
-            });
+            count += 1;
             i += 2;
         } else {
             i += 1;
         }
     }
-    groups
+    count
 }
 
 #[cfg(test)]
@@ -1229,5 +1219,62 @@ mod tests {
         assert_eq!(en_count, 15, "EN syllables: {syls:?}");
         assert_eq!(zh_count, 15, "ZH syllables: {syls:?}");
         assert_eq!(syls.len(), 30);
+    }
+
+    #[test]
+    fn rap_clauses_split_on_commas_and_never_stretch_short_pockets() {
+        let rap_text = "\
+一粒米大小，装下双语声音
+五兆的底座，离线也能运行";
+        let clauses = split_rap_clauses(rap_text);
+        assert_eq!(
+            clauses,
+            vec!["一粒米大小", "装下双语声音", "五兆的底座", "离线也能运行"]
+        );
+
+        let fpb = (60.0 / 98.0) * (24_000.0 / 256.0);
+        // 5-syllable clause: natural predicted duration = 68 frames (< 1.75 * 57.4 = 100 frames).
+        let syms: Vec<String> = vec![
+            "<bos>", "i", "l", "i", "#1", "m", "i", "#1", "d", "a", "x", "iao", "<eos>",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let predicted = vec![4, 8, 3, 7, 2, 4, 8, 2, 4, 11, 5, 14, 5];
+        let durs = plan_rap_clause_durations(&syms, &predicted, 2.0, fpb);
+
+        assert_eq!(durs[0], RAP_LEAD_FRAMES);
+        assert_eq!(*durs.last().unwrap(), RAP_TRAIL_FRAMES);
+        assert_eq!(durs[4], 0, "#1 must be 0 frames");
+        assert_eq!(durs[7], 0, "#1 must be 0 frames");
+
+        let nat_interior: usize = predicted[1..predicted.len() - 1]
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| syms[i + 1] != "#1")
+            .map(|(_, &d)| d)
+            .sum();
+        let planned_interior: usize = durs[1..durs.len() - 1].iter().sum();
+        // Short clause MUST keep exact 1.0x natural duration (never stretched!).
+        assert_eq!(planned_interior, nat_interior);
+
+        // Dense over-budget clause (160 natural frames in a 2-beat pocket) MUST compress
+        // smoothly to fit inside `(2.0 - 0.25) * fpb` with every spoken phone >= 2 frames.
+        let dense_syms: Vec<String> = std::iter::once("<bos>")
+            .chain(std::iter::repeat("a").take(16))
+            .chain(std::iter::once("<eos>"))
+            .map(String::from)
+            .collect();
+        let dense_pred = vec![10usize; dense_syms.len()];
+        let dense_durs = plan_rap_clause_durations(&dense_syms, &dense_pred, 2.0, fpb);
+        let dense_interior: usize = dense_durs[1..dense_durs.len() - 1].iter().sum();
+        let max_pocket = (1.75 * fpb).round() as usize;
+        assert!(
+            dense_interior <= max_pocket + 4,
+            "dense clause {dense_interior} exceeded pocket {max_pocket}"
+        );
+        for &d in &dense_durs[1..dense_durs.len() - 1] {
+            assert!(d >= 2, "spoken phone compressed below 2 frames: {d}");
+        }
     }
 }

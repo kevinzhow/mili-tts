@@ -139,10 +139,10 @@ async function sing({ id, plan, withBacking }) {
     const vocal = speech.audio();
     speech.free();
     const visemes = [{ voice: plan.voice, track: analyzeVisemes(vocal, sr) }];
-    const tracks = [{ audio: vocal, gain: 0.88 }];
+    const tracks = [{ audio: vocal, gain: 0.90 }];
     if (withBacking) {
       const totalBeats = Math.ceil((vocal.length / sr) / (60 / plan.bpm));
-      tracks.push({ audio: synthRapBeat(totalBeats, plan.bpm, vocal.length, sr), gain: 0.62 });
+      tracks.push({ audio: synthRapBeat(totalBeats, plan.bpm, vocal.length, sr), gain: 0.56 });
     }
     const audio = mixAndNormalize(tracks);
     if (current !== id) return;

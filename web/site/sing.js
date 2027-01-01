@@ -186,7 +186,7 @@ export const SONGS = [
     defaultVoice: "linxi",
     key: "C",
     beatsPerBar: 4,
-    bpm: 92,
+    bpm: 98,
     lyrics: [
       "一粒米大小，装下双语声音",
       "五兆的底座，离线也能运行",
@@ -244,7 +244,7 @@ export function synthChordBacking(chords, bpm, totalSamples, sr, leadSamples, ga
   return out;
 }
 
-/** Synthesizes a lightweight boom-bap kick/snare/hi-hat + warm sub-bass groove for rap. */
+/** Synthesizes a tight boom-bap kick/snare/swing hi-hat + controlled sub-bass groove for rap. */
 export function synthRapBeat(totalBeats, bpm, totalSamples, sr) {
   const out = new Float32Array(totalSamples);
   const secPerBeat = 60 / bpm;
@@ -255,43 +255,57 @@ export function synthRapBeat(totalBeats, bpm, totalSamples, sr) {
   };
   const bassPattern = [45, 45, 48, 43];
 
+  const addKick = (startSample, gain) => {
+    const kickLen = Math.round(0.16 * sr);
+    let phase = 0;
+    for (let i = 0; i < kickLen; i++) {
+      const idx = startSample + i;
+      if (idx >= totalSamples) break;
+      const t = i / sr;
+      const freq = 46 + 115 * Math.exp(-t * 34);
+      phase += (2 * Math.PI * freq) / sr;
+      const click = i < 48 ? (1 - i / 48) * 0.14 : 0;
+      out[idx] += (Math.sin(phase) * Math.exp(-t * 16) + click) * gain;
+    }
+  };
+
   for (let beat = 0; beat < totalBeats; beat++) {
     const step = beat % 4;
     const beatStart = Math.round(beat * secPerBeat * sr);
 
+    // Crisp punchy kick on Beats 1 & 3, plus a syncopated upbeat kick on Beat 2.5.
     if (step === 0 || step === 2) {
-      const kickLen = Math.round(0.18 * sr);
-      let phase = 0;
-      for (let i = 0; i < kickLen; i++) {
-        const idx = beatStart + i;
-        if (idx >= totalSamples) break;
-        const t = i / sr;
-        const freq = 48 + 105 * Math.exp(-t * 28);
-        phase += (2 * Math.PI * freq) / sr;
-        out[idx] += Math.sin(phase) * Math.exp(-t * 14) * 0.30;
-      }
+      addKick(beatStart, step === 0 ? 0.34 : 0.30);
+    }
+    if (step === 1) {
+      const upbeatStart = Math.round((beat + 0.5) * secPerBeat * sr);
+      addKick(upbeatStart, 0.22);
     }
 
+    // Snappy snare + layered clap on Beats 2 & 4.
     if (step === 1 || step === 3) {
-      const snareLen = Math.round(0.14 * sr);
+      const snareLen = Math.round(0.125 * sr);
       let lp = 0;
       for (let i = 0; i < snareLen; i++) {
         const idx = beatStart + i;
         if (idx >= totalSamples) break;
         const t = i / sr;
         const n = nextNoise();
-        lp = 0.55 * lp + 0.45 * n;
-        const hp = n - lp * 0.6;
-        const body = Math.sin(2 * Math.PI * 185 * t) * Math.exp(-t * 22);
-        out[idx] += (hp * 0.65 + body * 0.35) * Math.exp(-t * 18) * 0.22;
+        lp = 0.50 * lp + 0.50 * n;
+        const hp = n - lp * 0.65;
+        const body = Math.sin(2 * Math.PI * 195 * t) * Math.exp(-t * 28);
+        const clapBurst = (t < 0.012 || (t > 0.016 && t < 0.028)) ? 1.25 : 0.9;
+        out[idx] += (hp * 0.72 * clapBurst + body * 0.28) * Math.exp(-t * 21) * 0.24;
       }
     }
 
+    // Subtle swing 8th-note closed hi-hats (off-beat pushed to 0.54 for boom-bap bounce).
     for (let sub = 0; sub < 2; sub++) {
-      const hatStart = Math.round((beat + sub * 0.5) * secPerBeat * sr);
-      const hatLen = Math.round(0.045 * sr);
+      const offset = sub === 0 ? 0.0 : 0.54;
+      const hatStart = Math.round((beat + offset) * secPerBeat * sr);
+      const hatLen = Math.round(0.036 * sr);
       let prev = 0;
-      const vel = sub === 0 ? 0.075 : 0.048;
+      const vel = sub === 0 ? 0.068 : 0.044;
       for (let i = 0; i < hatLen; i++) {
         const idx = hatStart + i;
         if (idx >= totalSamples) break;
@@ -299,22 +313,23 @@ export function synthRapBeat(totalBeats, bpm, totalSamples, sr) {
         const n = nextNoise();
         const hp = n - prev;
         prev = n;
-        out[idx] += hp * Math.exp(-t * 70) * vel;
+        out[idx] += hp * Math.exp(-t * 85) * vel;
       }
     }
 
+    // Clean, controlled sub-bass that anchors the groove without muddying vocals.
     if (step === 0 || step === 2) {
       const bar = Math.floor(beat / 4);
       const hz = midiToHz(bassPattern[bar % bassPattern.length]);
-      const len = Math.round(1.6 * secPerBeat * sr);
+      const len = Math.round(1.35 * secPerBeat * sr);
       for (let i = 0; i < len; i++) {
         const idx = beatStart + i;
         if (idx >= totalSamples) break;
         const t = i / sr;
-        const atk = Math.min(1, t / 0.015);
-        const env = atk * Math.exp(-t * 2.2);
-        const s = Math.sin(2 * Math.PI * hz * t) + 0.22 * Math.sin(4 * Math.PI * hz * t);
-        out[idx] += s * env * 0.14;
+        const atk = Math.min(1, t / 0.012);
+        const env = atk * Math.exp(-t * 2.8);
+        const s = Math.sin(2 * Math.PI * hz * t) + 0.14 * Math.sin(4 * Math.PI * hz * t);
+        out[idx] += s * env * 0.11;
       }
     }
   }
