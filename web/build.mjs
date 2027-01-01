@@ -60,9 +60,27 @@ function adapterVoiceName(path) {
   return ggufString(bytes, "film.voice_name", path);
 }
 
+function readTomlVersion(path, section) {
+  const text = readFileSync(path, "utf8");
+  const match = text.match(new RegExp(`\\[${section}\\][\\s\\S]*?^version\\s*=\\s*"([^"]+)"`, "m"));
+  if (!match) throw new Error(`${path} is missing [${section}] version`);
+  return match[1].trim();
+}
+
+function readAppVersion() {
+  const pyVersion = readTomlVersion(join(ROOT, "pyproject.toml"), "project");
+  const cargoVersion = readTomlVersion(join(WASM, "Cargo.toml"), "package");
+  if (pyVersion !== cargoVersion) {
+    throw new Error(`version mismatch: pyproject.toml has ${pyVersion}, web/wasm/Cargo.toml has ${cargoVersion}`);
+  }
+  return pyVersion;
+}
+
+const appVersion = readAppVersion();
 validateTrunk(trunkPath);
 
 const files = {
+  version: appVersion,
   yomi: add(yomi, "yomi", "gguf"),
   trunk: add(trunkPath, "trunk", "gguf"),
   voices: adapterPaths.map((path) => {
@@ -89,10 +107,15 @@ for (const [build, features] of Object.entries({ simd: "+simd128", relaxed: "+si
 
 // A browser keeps the site's own files for ten minutes. With their contents in the address, a new page never meets an old script.
 const own = readdirSync(join(ROOT, "web/site")).filter((name) => /\.(js|css|html)$/.test(name)).sort();
-const version = createHash("sha256").update(own.map((name) => readFileSync(join(DIST, name), "utf8")).join("\0")).digest("hex").slice(0, 10);
+for (const name of own) {
+  if (!name.endsWith(".html")) continue;
+  const path = join(DIST, name);
+  writeFileSync(path, readFileSync(path, "utf8").replaceAll("__APP_VERSION__", appVersion));
+}
+const assetHash = createHash("sha256").update(own.map((name) => readFileSync(join(DIST, name), "utf8")).join("\0")).digest("hex").slice(0, 10);
 for (const name of own) {
   const path = join(DIST, name);
-  writeFileSync(path, readFileSync(path, "utf8").replace(/(["'])((?:\.\/)?(?:page|reading|sing|jianpu|mascot|worker)\.js|style\.css)\1/g, `$1$2?${version}$1`));
+  writeFileSync(path, readFileSync(path, "utf8").replace(/(["'])((?:\.\/)?(?:page|reading|sing|jianpu|mascot|worker)\.js|style\.css)\1/g, `$1$2?${assetHash}$1`));
 }
 writeFileSync(join(DIST, "files.json"), JSON.stringify(files, null, 1));
 console.log(files);
