@@ -31,7 +31,7 @@ fn productive_erhua_vs_lexical_er2() {
         ("茶壶儿", &["cha2", "hu2", "er5"]),
         ("闺女儿", &["gui1", "nu:3", "er5"]),
         ("一点儿时间", &["yi4", "dian3", "er5", "shi2", "jian1"]),
-        ("山坡儿上", &["shan1", "po1", "er5", "shang4"]),
+        ("山坡儿上", &["shan1", "po1", "er5", "shang5"]),
         ("门缝儿往里钻", &["men2", "feng4", "er5", "wang2", "li3", "zuan1"]),
         ("儿媳妇儿", &["er2", "xi2", "fu4", "er5"]),
     ] {

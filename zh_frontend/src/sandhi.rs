@@ -1,4 +1,5 @@
 //! Clause-scoped, strictly ordered Mandarin tone sandhi engine:
+//! 0. Grammatical neutral tones (post-numeral/demonstrative `个`, post-nominal locative `里`/`上`)
 //! 1. `一` sandhi (with full-context ordinal/weekday/date/digit/compound-numeral exemptions)
 //! 2. `不` sandhi (reads post-`一`-sandhi next tone; handles `A不A` and `V不C` neutral tone)
 //! 3. AA reduplication neutral tone (with numeral exemption so `三三两两` is preserved)
@@ -43,6 +44,370 @@ fn is_numeral_char(ch: char) -> bool {
         ch,
         '零' | '〇' | '一' | '二' | '两' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百' | '千' | '万' | '亿' | '兆'
     )
+}
+
+fn is_ge_classifier_prev(ch: char) -> bool {
+    matches!(
+        ch,
+        '一' | '二' | '两' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '几' | '半'
+            | '每' | '这' | '那' | '哪' | '某' | '上' | '下' | '前' | '后' | '另' | '整'
+    )
+}
+
+fn is_non_locative_li_prev(ch: char) -> bool {
+    is_numeral_char(ch)
+        || matches!(
+            ch,
+            '公' | '英' | '海' | '华' | '几' | '半' | '多' | '余' | '数' | '往' | '向' | '朝'
+                | '从' | '由' | '这' | '那' | '哪' | '在' | '到'
+        )
+}
+
+fn is_non_locative_li_word(surface: &str) -> bool {
+    matches!(
+        surface,
+        "故里"
+            | "邻里"
+            | "表里"
+            | "乡里"
+            | "桑里"
+            | "闾里"
+            | "歇斯底里"
+            | "卡路里"
+            | "帕里"
+            | "阿里"
+            | "莫里"
+            | "亨里"
+            | "居里"
+            | "德里"
+            | "新德里"
+            | "马德里"
+            | "首里"
+            | "公里"
+            | "英里"
+            | "海里"
+            | "华里"
+            | "这里"
+            | "那里"
+            | "哪里"
+    )
+}
+
+fn is_standalone_li_noun_surface(surface: &str) -> bool {
+    matches!(
+        surface,
+        "碗" | "包" | "盒" | "瓶" | "杯" | "袋" | "箱" | "柜" | "床" | "桌" | "车" | "船"
+            | "锅" | "盘" | "桶" | "盆" | "缸" | "井" | "坑" | "洞" | "池" | "塘" | "河"
+            | "湖" | "江" | "海" | "山" | "林" | "园" | "院" | "屋" | "房" | "室" | "厅"
+            | "店" | "城" | "村" | "乡" | "镇" | "街" | "巷" | "道" | "路"
+    )
+}
+
+fn is_non_locative_shang_word(surface: &str) -> bool {
+    matches!(
+        surface,
+        "关上"
+            | "闭上"
+            | "以上"
+            | "之上"
+            | "向上"
+            | "至上"
+            | "无上"
+            | "马上"
+            | "中上"
+            | "太上"
+            | "今上"
+            | "下上"
+            | "赶上"
+            | "加上"
+            | "考上"
+            | "爱上"
+            | "追上"
+            | "跟上"
+            | "碰上"
+            | "遇上"
+            | "撞上"
+            | "算上"
+            | "写上"
+            | "穿上"
+            | "戴上"
+            | "拿上"
+            | "带上"
+            | "放上"
+            | "挂上"
+            | "贴上"
+            | "盖上"
+            | "合上"
+            | "拉上"
+            | "推上"
+            | "送上"
+            | "奉上"
+            | "交上"
+            | "报上"
+            | "补上"
+            | "添上"
+            | "配上"
+            | "搭上"
+            | "连上"
+            | "接上"
+            | "吃上"
+            | "喝上"
+            | "住上"
+            | "用上"
+            | "走上"
+            | "登上"
+            | "爬上"
+            | "跳上"
+            | "坐上"
+            | "站上"
+            | "躺上"
+            | "趴上"
+            | "靠上"
+            | "锁上"
+            | "扣上"
+            | "系上"
+            | "绑上"
+            | "装上"
+            | "插上"
+            | "点上"
+            | "铺上"
+            | "封上"
+            | "刷上"
+            | "印上"
+            | "刻上"
+            | "记上"
+            | "标上"
+            | "签上"
+            | "事实上"
+            | "实际上"
+            | "历史上"
+            | "理论上"
+            | "本质上"
+            | "根本上"
+            | "总体上"
+            | "名义上"
+            | "形式上"
+            | "客观上"
+            | "主观上"
+            | "逻辑上"
+            | "语义上"
+            | "语法上"
+            | "道德上"
+            | "法律上"
+            | "政治上"
+            | "经济上"
+            | "技术上"
+            | "军事上"
+            | "文化上"
+            | "社会上"
+    )
+}
+
+fn is_abstract_shang_prefix(surface: &str) -> bool {
+    matches!(
+        surface,
+        "事实"
+            | "实际"
+            | "历史"
+            | "理论"
+            | "本质"
+            | "根本"
+            | "总体"
+            | "名义"
+            | "形式"
+            | "客观"
+            | "主观"
+            | "逻辑"
+            | "语义"
+            | "语法"
+            | "道德"
+            | "法律"
+            | "政治"
+            | "经济"
+            | "技术"
+            | "军事"
+            | "文化"
+            | "社会"
+    )
+}
+
+fn is_oov_locative_shang_prefix_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '屋' | '纸' | '课' | '桌' | '床' | '地' | '墙' | '路' | '街' | '车' | '船' | '网'
+            | '脸' | '身' | '手' | '头' | '心' | '嘴' | '脚' | '肩' | '腿' | '书' | '天'
+            | '世' | '场' | '会' | '班' | '台' | '山' | '坡' | '岸' | '岛' | '桥' | '楼'
+            | '树' | '草' | '叶' | '花' | '枝' | '冰' | '雪' | '水' | '海' | '江' | '河'
+            | '湖' | '滩' | '田' | '顶' | '边' | '柜' | '椅' | '凳' | '门' | '窗' | '板'
+            | '屏' | '布' | '盘' | '碗' | '杯' | '箱' | '袋' | '包' | '衣' | '鞋' | '帽'
+            | '檐' | '阶' | '梯' | '院' | '坪' | '堤' | '崖' | '峰' | '岭' | '岗' | '座'
+            | '位' | '账' | '卡' | '榜' | '线' | '云' | '额' | '眉' | '眼' | '鼻' | '耳'
+            | '颈' | '脖' | '胸' | '腰' | '膝' | '掌' | '指' | '臂' | '腕'
+    )
+}
+
+/// Pass 0: Grammatical neutral tones (`轻声`), applied BEFORE `一` sandhi while preserving
+/// `lexical_tone` so `一个 -> yi2 ge5` still sandhis `一` to tone 2 and `手里 -> shou3 li5`
+/// avoids 3-3 raising.
+fn apply_grammatical_neutral_tones(words: &mut [WordUnit], jieba: &Jieba) {
+    let mut updates: Vec<(usize, usize)> = Vec::new();
+    let n = words.len();
+
+    for wi in 0..n {
+        if words[wi].is_pre_phonemized || words[wi].tokens.is_empty() {
+            continue;
+        }
+        let wlen = words[wi].tokens.len();
+
+        // 1. Post-numeral / demonstrative classifier `个` (`ge4 -> ge5`, preserving lexical_tone = 4).
+        if !matches!(
+            words[wi].surface.as_str(),
+            "各个" | "挨个" | "逐个" | "个个" | "单个" | "大个" | "小个" | "高个" | "矮个"
+        ) {
+            for ti in 0..wlen {
+                let tok = &words[wi].tokens[ti];
+                if tok.ch != '个' || tok.no_sandhi || tok.syl.base_pinyin != "ge" || tok.syl.tone != 4
+                {
+                    continue;
+                }
+                // Never neutralize `个` at the start of a lexical compound (`个人`, `个体`, `个性`, ...).
+                if ti == 0 && wlen >= 2 {
+                    continue;
+                }
+                let prev_ch = if ti > 0 {
+                    Some(words[wi].tokens[ti - 1].ch)
+                } else if wi > 0 && !words[wi - 1].is_pre_phonemized {
+                    words[wi - 1].tokens.last().map(|t| t.ch)
+                } else {
+                    None
+                };
+                if prev_ch.is_some_and(is_ge_classifier_prev) {
+                    updates.push((wi, ti));
+                }
+            }
+        }
+
+        // 2. Post-nominal locative enclitic `里` (`li3 -> li5`, preserving lexical_tone = 3).
+        let last_idx = wlen - 1;
+        let last_tok = &words[wi].tokens[last_idx];
+        if last_tok.ch == '里'
+            && !last_tok.no_sandhi
+            && last_tok.syl.base_pinyin == "li"
+            && last_tok.syl.tone == 3
+        {
+            let neutralize_li = if wlen >= 2 {
+                let prev_ch = words[wi].tokens[last_idx - 1].ch;
+                let ok_pos = matches!(words[wi].pos.as_str(), "s" | "n" | "t" | "f" | "x");
+                let ok_oov_prev = words[wi].pos != "x"
+                    || !matches!(prev_ch, '往' | '向' | '朝' | '到' | '进' | '出' | '钻' | '看' | '走');
+                ok_pos
+                    && ok_oov_prev
+                    && !is_non_locative_li_prev(prev_ch)
+                    && !is_non_locative_li_word(&words[wi].surface)
+            } else if wi > 0 && !words[wi - 1].is_pre_phonemized && !words[wi - 1].tokens.is_empty()
+            {
+                let prev = &words[wi - 1];
+                let prev_last = prev.tokens.last().unwrap();
+                let next_starts_compound = words
+                    .get(wi + 1)
+                    .and_then(|nw| nw.tokens.first())
+                    .is_some_and(|nt| matches!(nt.ch, '面' | '边' | '头' | '外' | '程'));
+                !next_starts_compound
+                    && !is_non_locative_li_prev(prev_last.ch)
+                    && (prev_last.is_erhua
+                        || matches!(
+                            prev.pos.as_str(),
+                            "n" | "s" | "ns" | "nt" | "nz" | "ng" | "x"
+                        )
+                        || is_standalone_li_noun_surface(&prev.surface))
+            } else {
+                false
+            };
+            if neutralize_li {
+                updates.push((wi, last_idx));
+            }
+        }
+
+        // 3. Post-nominal locative enclitic `上` (`shang4 -> shang5`, preserving lexical_tone = 4).
+        if last_tok.ch == '上'
+            && !last_tok.no_sandhi
+            && last_tok.syl.base_pinyin == "shang"
+            && last_tok.syl.tone == 4
+        {
+            let neutralize_shang = if wlen >= 2 {
+                let prev_tok = &words[wi].tokens[last_idx - 1];
+                if words[wi].surface == "背上" {
+                    // Noun `背(bei4)` + locative `上` (`趴在背上`) vs verb `背(bei1)` + `上` (`背上书包`).
+                    prev_tok.syl.tone == 4
+                } else if prev_tok.is_erhua {
+                    // Erhua noun + locative `上` (`山坡儿上`).
+                    true
+                } else if is_non_locative_shang_word(&words[wi].surface)
+                    || is_numeral_char(prev_tok.ch)
+                {
+                    false
+                } else if matches!(words[wi].pos.as_str(), "s" | "n" | "t") {
+                    !(wlen == 2
+                        && matches!(
+                            prev_tok.ch,
+                            '以' | '之' | '向' | '往' | '朝' | '至' | '无' | '马' | '关' | '闭'
+                                | '写' | '爱' | '加' | '考' | '赶'
+                        ))
+                } else if words[wi].pos == "x" {
+                    if wlen >= 3 {
+                        let prefix: String = words[wi].tokens[..last_idx]
+                            .iter()
+                            .map(|t| t.ch)
+                            .collect();
+                        jieba.has_word(&prefix) && !is_abstract_shang_prefix(&prefix)
+                    } else {
+                        is_oov_locative_shang_prefix_char(prev_tok.ch)
+                    }
+                } else {
+                    false
+                }
+            } else if words[wi].pos == "f"
+                && wi > 0
+                && !words[wi - 1].is_pre_phonemized
+                && !words[wi - 1].tokens.is_empty()
+            {
+                let prev = &words[wi - 1];
+                let prev_last = prev.tokens.last().unwrap();
+                let next_starts_compound = words
+                    .get(wi + 1)
+                    .and_then(|nw| nw.tokens.first())
+                    .is_some_and(|nt| {
+                        matches!(
+                            nt.ch,
+                            '面' | '边' | '头' | '海' | '午' | '班' | '学' | '升' | '市' | '下'
+                        )
+                    });
+                let bad_prev_ch = is_numeral_char(prev_last.ch)
+                    || matches!(
+                        prev_last.ch,
+                        '以' | '之' | '向' | '往' | '朝' | '至' | '无' | '马' | '不' | '没'
+                            | '也' | '都' | '就' | '才' | '要' | '会' | '能' | '去' | '来'
+                    );
+                !next_starts_compound
+                    && !bad_prev_ch
+                    && !is_abstract_shang_prefix(&prev.surface)
+                    && (prev_last.is_erhua
+                        || matches!(
+                            prev.pos.as_str(),
+                            "n" | "s" | "ns" | "nt" | "nz" | "ng" | "x"
+                        ))
+            } else {
+                false
+            };
+            if neutralize_shang {
+                updates.push((wi, last_idx));
+            }
+        }
+    }
+
+    for (wi, ti) in updates {
+        words[wi].tokens[ti].syl.tone = 5;
+    }
 }
 
 /// Pass 1: `一` sandhi (FIRST).
@@ -534,7 +899,8 @@ pub fn apply_clause_sandhi(items: &mut [ClauseItem], jieba: &Jieba, lexicon: &Le
             }
         }
 
-        // Strict ordering: 1. 一 -> 2. 不 -> 3. AA reduplication -> 4. Word-aware 3-3
+        // Strict ordering: 0. Neutral tone -> 1. 一 -> 2. 不 -> 3. AA reduplication -> 4. Word-aware 3-3
+        apply_grammatical_neutral_tones(&mut clause_words, jieba);
         apply_yi_sandhi(&mut clause_words);
         apply_bu_sandhi(&mut clause_words);
         apply_aa_reduplication(&mut clause_words);

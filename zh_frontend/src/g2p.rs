@@ -91,9 +91,76 @@ fn make_erhua_syllable() -> ParsedSyllable {
     }
 }
 
+/// Split leading locative `里`/`上` off HMM OOV `x`-tagged words after a noun
+/// (e.g. `客厅` + `里荡开(x)` -> `客厅` + `里(f)` + `荡开(x)`).
+fn split_oov_leading_locatives(words: &mut Vec<WordUnit>, jieba: &Jieba, lexicon: &Lexicon) {
+    let mut out: Vec<WordUnit> = Vec::with_capacity(words.len());
+    for word in words.drain(..) {
+        let should_split = if !word.is_pre_phonemized
+            && word.pos == "x"
+            && word.tokens.len() >= 2
+            && matches!(word.tokens[0].ch, '里' | '上')
+            && word.tokens[0].source != ResolutionSource::FixedSpan
+            && !jieba.has_word(&word.surface)
+            && !lexicon.has_phrase(&word.surface)
+            && !lexicon.is_known_default(&word.surface)
+        {
+            let first2: String = [word.tokens[0].ch, word.tokens[1].ch].into_iter().collect();
+            let first2_known = jieba.has_word(&first2)
+                || lexicon.has_phrase(&first2)
+                || lexicon.is_known_default(&first2);
+            let prev_is_locatable_noun = out.last().is_some_and(|prev| {
+                if prev.is_pre_phonemized || prev.tokens.is_empty() {
+                    return false;
+                }
+                let prev_last = prev.tokens.last().unwrap();
+                let is_num_or_exempt = matches!(
+                    prev_last.ch,
+                    '零' | '〇' | '一' | '二' | '两' | '三' | '四' | '五' | '六' | '七' | '八'
+                        | '九' | '十' | '百' | '千' | '万' | '亿' | '兆' | '公' | '英' | '海'
+                        | '华' | '往' | '向' | '朝' | '从' | '由' | '这' | '那' | '哪' | '几'
+                        | '半'
+                );
+                !is_num_or_exempt
+                    && (prev_last.is_erhua
+                        || matches!(
+                            prev.pos.as_str(),
+                            "n" | "ns" | "nt" | "nz" | "ng" | "s" | "f" | "x"
+                        ))
+            });
+            !first2_known && prev_is_locatable_noun
+        } else {
+            false
+        };
+
+        if should_split {
+            let mut toks = word.tokens;
+            let rest_tokens = toks.split_off(1);
+            let first_tok = toks.pop().unwrap();
+            let rest_surface: String = rest_tokens.iter().map(|t| t.ch).collect();
+            out.push(WordUnit {
+                surface: first_tok.ch.to_string(),
+                pos: "f".to_string(),
+                tokens: vec![first_tok],
+                is_pre_phonemized: false,
+            });
+            out.push(WordUnit {
+                surface: rest_surface,
+                pos: "x".to_string(),
+                tokens: rest_tokens,
+                is_pre_phonemized: false,
+            });
+        } else {
+            out.push(word);
+        }
+    }
+    *words = out;
+}
+
 /// Apply phrase lexicon overrides + POS-aware disambiguation + curated erhua to a `Vec<WordUnit>`
 /// produced from a single contiguous text run.
-fn resolve_hanzi_words(words: &mut [WordUnit], jieba: &Jieba, lexicon: &Lexicon) {
+fn resolve_hanzi_words(words: &mut Vec<WordUnit>, jieba: &Jieba, lexicon: &Lexicon) {
+    split_oov_leading_locatives(words, jieba, lexicon);
     let num_words = words.len();
     if num_words == 0 {
         return;
