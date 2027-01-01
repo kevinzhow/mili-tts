@@ -437,9 +437,25 @@ fn run_yomi_eval(fe: &ZhFrontend, yomi: &MiliYomiZh, jsonl_path: &str) -> io::Re
     Ok(())
 }
 
+fn build_frontend(user_dict_path: Option<&str>) -> ZhFrontend {
+    let mut fe = ZhFrontend::new();
+    if let Some(p) = user_dict_path {
+        let content = std::fs::read_to_string(p).unwrap_or_else(|e| {
+            eprintln!("Failed to read --user-dict {p}: {e}");
+            std::process::exit(2);
+        });
+        fe.load_user_dict(&content).unwrap_or_else(|e| {
+            eprintln!("Failed to parse --user-dict {p}: {e}");
+            std::process::exit(2);
+        });
+    }
+    fe
+}
+
 fn main() -> io::Result<()> {
     let raw_args: Vec<String> = std::env::args().collect();
     let mut yomi_gguf: Option<String> = None;
+    let mut user_dict: Option<String> = None;
     let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
     let mut idx = 0;
     while idx < raw_args.len() {
@@ -450,6 +466,13 @@ fn main() -> io::Result<()> {
             }
             yomi_gguf = Some(raw_args[idx + 1].clone());
             idx += 2;
+        } else if idx > 0 && raw_args[idx] == "--user-dict" {
+            if idx + 1 >= raw_args.len() {
+                eprintln!("--user-dict requires <path>");
+                std::process::exit(2);
+            }
+            user_dict = Some(raw_args[idx + 1].clone());
+            idx += 2;
         } else {
             args.push(raw_args[idx].clone());
             idx += 1;
@@ -458,7 +481,7 @@ fn main() -> io::Result<()> {
 
     if args.len() < 2 {
         eprintln!(
-            "Usage:\n  zh-frontend [--yomi-gguf <model.gguf>] --batch-jsonl\n  zh-frontend [--yomi-gguf <model.gguf>] --text <text>\n  zh-frontend --cpp-eval <test.sent> <test.lb> [--top-errors N]\n  zh-frontend --bench <text_file> [--warmup N] [--iters N] [--runs N]"
+            "Usage:\n  zh-frontend [--yomi-gguf <model.gguf>] [--user-dict <dict.tsv>] --batch-jsonl\n  zh-frontend [--yomi-gguf <model.gguf>] [--user-dict <dict.tsv>] --text <text>\n  zh-frontend [--user-dict <dict.tsv>] --cpp-eval <test.sent> <test.lb> [--top-errors N]\n  zh-frontend [--user-dict <dict.tsv>] --bench <text_file> [--warmup N] [--iters N] [--runs N]"
         );
         std::process::exit(2);
     }
@@ -480,7 +503,7 @@ fn main() -> io::Result<()> {
 
     match args[1].as_str() {
         "--batch-jsonl" => {
-            let fe = ZhFrontend::new();
+            let fe = build_frontend(user_dict.as_deref());
             #[cfg(feature = "neural-yomi")]
             {
                 run_batch_jsonl(&fe, yomi_model.as_ref())
@@ -495,7 +518,7 @@ fn main() -> io::Result<()> {
                 eprintln!("--text requires <text>");
                 std::process::exit(2);
             }
-            let fe = ZhFrontend::new();
+            let fe = build_frontend(user_dict.as_deref());
             #[cfg(feature = "neural-yomi")]
             let result = match yomi_model.as_ref() {
                 Some(m) => fe.to_zh_l1_with_neural(&args[2], m),
@@ -517,7 +540,7 @@ fn main() -> io::Result<()> {
                     eprintln!("--yomi-eval requires --yomi-gguf <model.gguf>");
                     std::process::exit(2);
                 };
-                let fe = ZhFrontend::new();
+                let fe = build_frontend(user_dict.as_deref());
                 run_yomi_eval(&fe, m, &args[2])
             }
             #[cfg(not(feature = "neural-yomi"))]
@@ -541,7 +564,7 @@ fn main() -> io::Result<()> {
                     i += 1;
                 }
             }
-            let fe = ZhFrontend::new();
+            let fe = build_frontend(user_dict.as_deref());
             run_cpp_eval(&fe, &args[2], &args[3], top_n)
         }
         "--bench" => {
@@ -573,7 +596,7 @@ fn main() -> io::Result<()> {
                 }
             }
             let init_start = Instant::now();
-            let fe = ZhFrontend::new();
+            let fe = build_frontend(user_dict.as_deref());
             let init_ms = init_start.elapsed().as_secs_f64() * 1000.0;
             run_bench(&fe, init_ms, &args[2], warmup, iters, runs)
         }

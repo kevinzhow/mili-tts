@@ -141,18 +141,59 @@ fn run_audit_jsonl(fe: &EnFrontend, path: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
+fn build_frontend(user_dict_path: Option<&str>) -> EnFrontend {
+    let mut fe = EnFrontend::new();
+    if let Some(p) = user_dict_path {
+        let content = std::fs::read_to_string(p).unwrap_or_else(|e| {
+            eprintln!("Failed to read --user-dict {p}: {e}");
+            std::process::exit(2);
+        });
+        fe.load_user_dict(&content).unwrap_or_else(|e| {
+            eprintln!("Failed to parse --user-dict {p}: {e}");
+            std::process::exit(2);
+        });
+    }
+    fe
+}
+
 fn main() -> io::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
+    let raw_args: Vec<String> = std::env::args().collect();
+    let mut user_dict: Option<String> = None;
+    let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
+    let mut idx = 0;
+    while idx < raw_args.len() {
+        if idx > 0 && raw_args[idx] == "--user-dict" {
+            if idx + 1 >= raw_args.len() {
+                eprintln!("--user-dict requires <path>");
+                std::process::exit(2);
+            }
+            user_dict = Some(raw_args[idx + 1].clone());
+            idx += 2;
+        } else {
+            args.push(raw_args[idx].clone());
+            idx += 1;
+        }
+    }
+
     if args.len() < 2 {
         eprintln!(
-            "Usage:\n  en-frontend --batch-jsonl\n  en-frontend --mfa-dict [input.jsonl]\n  en-frontend --audit-jsonl [input.jsonl]"
+            "Usage:\n  en-frontend [--user-dict <dict.tsv>] --batch-jsonl\n  en-frontend [--user-dict <dict.tsv>] --text <text>\n  en-frontend [--user-dict <dict.tsv>] --mfa-dict [input.jsonl]\n  en-frontend [--user-dict <dict.tsv>] --audit-jsonl [input.jsonl]"
         );
         std::process::exit(2);
     }
 
-    let fe = EnFrontend::new();
+    let fe = build_frontend(user_dict.as_deref());
     match args[1].as_str() {
         "--batch-jsonl" => run_batch_jsonl(&fe),
+        "--text" => {
+            if args.len() < 3 {
+                eprintln!("--text requires <text>");
+                std::process::exit(2);
+            }
+            let result = fe.frontend(&args[2]);
+            println!("{}", serde_json::to_string(&result)?);
+            Ok(())
+        }
         "--mfa-dict" => run_mfa_dict(&fe, args.get(2).map(|s| s.as_str())),
         "--audit-jsonl" => run_audit_jsonl(&fe, args.get(2).map(|s| s.as_str())),
         other => {
