@@ -486,8 +486,10 @@ def run_add_voice(args: argparse.Namespace) -> dict:
             return result
 
     raise RuntimeError(
-        "Full GPU teacher synthesis / replay fine-tuning requires an active training run; "
-        "use --dry-run to emit the validated plan or --skip-train (Track B) for end-to-end ingestion and GGUF export."
+        "add-voice handles planning, ingestion, tone-gate QC, and standalone export rather than launching training directly. "
+        "Pass --dry-run to emit the validated plan or --skip-train (Track B) for ingestion and GGUF export. "
+        "To train a 126 KiB bilingual FiLM adapter on the frozen zh-en-l1-1 trunk, run `mili-tts-zh train-film`; "
+        "to run full model fine-tuning or replay branching, run `mili-tts-zh train`."
     )
 
 

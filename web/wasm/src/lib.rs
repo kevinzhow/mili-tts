@@ -133,6 +133,16 @@ impl Mili {
         read_sentences(&self.zh_frontend, &self.en_frontend, self.yomi.as_ref(), text)
     }
 
+    /// Pure-Rust helper replacing the Mandarin runtime user pronunciation dictionary.
+    pub fn set_user_dict_zh_str(&mut self, text: &str) -> Result<usize, String> {
+        self.zh_frontend.replace_user_dict(text)
+    }
+
+    /// Pure-Rust helper replacing the English runtime user pronunciation dictionary.
+    pub fn set_user_dict_en_str(&mut self, text: &str) -> Result<usize, String> {
+        self.en_frontend.replace_user_dict(text)
+    }
+
     pub fn synthesize_with_adapter(
         &self,
         symbols: &[String],
@@ -197,6 +207,24 @@ impl Mili {
     pub fn load_adapter(&mut self) -> Result<usize, JsError> {
         let bytes = memory::take_reserved().ok_or_else(|| error("call reserve first"))?;
         self.load_adapter_static(bytes).map_err(error)
+    }
+
+    /// Replaces the Mandarin runtime user pronunciation dictionary from TSV/whitespace text.
+    /// Returns the number of loaded rules or throws on invalid syntax/pinyin.
+    pub fn set_user_dict_zh(&mut self, text: &str) -> Result<usize, JsError> {
+        self.set_user_dict_zh_str(text).map_err(error)
+    }
+
+    /// Replaces the English runtime user pronunciation dictionary from TSV/whitespace text.
+    /// Returns the number of loaded rules or throws on invalid syntax/ARPAbet.
+    pub fn set_user_dict_en(&mut self, text: &str) -> Result<usize, JsError> {
+        self.set_user_dict_en_str(text).map_err(error)
+    }
+
+    /// Clears both Mandarin and English runtime user pronunciation dictionaries.
+    pub fn clear_user_dicts(&mut self) {
+        self.zh_frontend.clear_user_dict();
+        self.en_frontend.clear_user_dict();
     }
 
     /// Splits and phonemizes `text` (ZH, EN, or ZH-EN code-switching) into JSON:
@@ -389,6 +417,41 @@ mod tests {
 
         let mut bad = [0.1f32, f32::NAN];
         assert!(limit_peak(&mut bad).is_err());
+    }
+
+    #[test]
+    fn bilingual_user_dicts_apply_to_zh_and_en_and_clear_cleanly() {
+        let mut mili = Mili::new();
+        let map = build_symbols_to_id(&zh_en_l1_1_inventory());
+        let text = "重行正在调试 CUDA 和 Mili。";
+        let baseline = mili.read_bilingual(text);
+
+        assert_eq!(mili.set_user_dict_zh_str("重行\tchong2 hang2\n").unwrap(), 1);
+        assert_eq!(
+            mili.set_user_dict_en_str("CUDA\tK Y UW1 D AH0\nMili\tM IH1 L IY0\n").unwrap(),
+            2
+        );
+
+        let updated = mili.read_bilingual(text);
+        assert_eq!(updated.len(), 1);
+        let s = &updated[0];
+        assert_eq!(s.language, "cs");
+        assert!(resolve_symbol_ids(&map, &s.symbols).is_ok());
+        assert_eq!(&s.pinyin[0..2], &["chong2", "hang2"]);
+
+        // Verify EN overrides appear in the zh-en-l1-1 symbol stream (`K Y UW D AH` for CUDA, `M IH L IY` for Mili).
+        let joined = s.symbols.join(" ");
+        assert!(joined.contains("K Y UW D AH"), "expected CUDA override in {joined}");
+        assert!(joined.contains("M IH L IY"), "expected Mili override in {joined}");
+
+        // Invalid dictionary update must fail without wiping active overrides.
+        assert!(mili.set_user_dict_zh_str("重行\tinvalid9\n").is_err());
+        assert!(mili.set_user_dict_en_str("CUDA\tK UW D AH\n").is_err());
+        assert_eq!(mili.read_bilingual(text), updated);
+
+        // Clearing both restores bit-identical baseline output.
+        mili.clear_user_dicts();
+        assert_eq!(mili.read_bilingual(text), baseline);
     }
 
     #[test]

@@ -521,6 +521,39 @@ def _write_and_verify_film_gguf(
     }
 
 
+def load_film_adapter_from_gguf(
+    path: Path | str,
+    device: str = "cpu",
+) -> tuple[FiLMVoiceAdapterV1, int | None, dict[str, Any]]:
+    """Load a verified `.film.gguf` v1 file into a `FiLMVoiceAdapterV1` ready for PyTorch inference."""
+    import torch
+
+    parsed = read_film_gguf(path)
+    adapter = FiLMVoiceAdapterV1(parsed["config"])
+    state = {
+        name: torch.from_numpy(dequantize_tensor(shape, kind, raw).copy())
+        for name, (shape, kind, raw) in parsed["tensors"].items()
+    }
+    adapter.load_state_dict(state, strict=True)
+    bvi = parsed["base_voice_index"]
+    return adapter.to(device).eval(), (None if bvi < 0 else int(bvi)), parsed
+
+
+def _load_pt_film_checkpoint(path: Path) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    import torch
+
+    ckpt = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(ckpt, dict) or not isinstance(ckpt.get("adapter"), dict):
+        raise ValueError(f"{path} is not a FiLM adapter .pt checkpoint (missing 'adapter' state dict)")
+    state = {k: v.detach().float().cpu().numpy() for k, v in ckpt["adapter"].items()}
+    meta = {
+        k: ckpt[k]
+        for k in ("adapter_config", "voice", "base_voice_index", "frozen_trunk_sha256", "pytorch_trunk_sha256")
+        if k in ckpt
+    }
+    return state, meta
+
+
 def export_film_gguf(
     safetensors_path: Path | str,
     out_path: Path | str,
@@ -541,22 +574,30 @@ def export_film_gguf(
     phase_noise_full_hz: float | None = None,
     phase_noise_smooth: int | None = None,
 ) -> dict[str, Any]:
-    """Export a trained `*_film_fp16.safetensors` (+ optional `*_film_meta.json`) to `.film.gguf`."""
+    """Export a trained `*_film_fp16.safetensors` (or `best_film.pt` / `last_film.pt`) to `.film.gguf`."""
     st_path = Path(safetensors_path)
     if not st_path.is_file():
-        raise FileNotFoundError(f"safetensors file not found: {st_path}")
-
-    resolved_meta: Path | None
-    if meta_path is not None:
-        resolved_meta = Path(meta_path)
-        if not resolved_meta.is_file():
-            raise FileNotFoundError(f"meta json not found: {resolved_meta}")
-    else:
-        resolved_meta = _discover_meta_path(st_path)
+        raise FileNotFoundError(f"adapter checkpoint file not found: {st_path}")
 
     meta: dict[str, Any] = {}
-    if resolved_meta is not None:
-        meta = json.loads(resolved_meta.read_text(encoding="utf-8"))
+    resolved_meta: Path | None = None
+    if st_path.suffix == ".pt":
+        state, meta = _load_pt_film_checkpoint(st_path)
+        if meta_path is not None:
+            resolved_meta = Path(meta_path)
+            if not resolved_meta.is_file():
+                raise FileNotFoundError(f"meta json not found: {resolved_meta}")
+            meta = {**meta, **json.loads(resolved_meta.read_text(encoding="utf-8"))}
+    else:
+        if meta_path is not None:
+            resolved_meta = Path(meta_path)
+            if not resolved_meta.is_file():
+                raise FileNotFoundError(f"meta json not found: {resolved_meta}")
+        else:
+            resolved_meta = _discover_meta_path(st_path)
+        if resolved_meta is not None:
+            meta = json.loads(resolved_meta.read_text(encoding="utf-8"))
+        state = load_file(str(st_path))
 
     if config is None:
         if "adapter_config" in meta:
@@ -578,7 +619,6 @@ def export_film_gguf(
     if pytorch_trunk_sha256 is None:
         pytorch_trunk_sha256 = meta.get("frozen_trunk_sha256") or meta.get("pytorch_trunk_sha256")
 
-    state = load_file(str(st_path))
     return _write_and_verify_film_gguf(
         state=state,
         config=config,
@@ -677,6 +717,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="mili-tts-zh export-film-gguf")
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--safetensors", type=Path, help="trained *_film_fp16.safetensors path")
+    src.add_argument("--checkpoint", type=Path, help="trained best_film.pt or last_film.pt checkpoint path")
     src.add_argument("--zero-init", action="store_true", help="export a zero-initialized identity adapter")
     parser.add_argument("--out", type=Path, required=True, help="output .film.gguf path")
     parser.add_argument("--meta", type=Path, default=None, help="optional *_film_meta.json path (auto-discovered if omitted)")
@@ -764,7 +805,7 @@ def main(argv=None):
         )
     else:
         info = export_film_gguf(
-            args.safetensors,
+            args.safetensors or args.checkpoint,
             args.out,
             license_str=args.license,
             meta_path=args.meta,

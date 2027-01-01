@@ -11,6 +11,7 @@ pub mod sandhi;
 pub mod splitter;
 pub mod symbols;
 pub mod tn;
+pub mod user_dict;
 
 #[cfg(feature = "neural-yomi")]
 pub use neural_yomi::{MiliYomiZh, NeuralYomiPrediction};
@@ -29,6 +30,7 @@ use crate::symbols::{
     SYM_DASH, SYM_ELLIPSIS, SYM_EOS, SYM_EXCLAM, SYM_PERIOD, SYM_QUESTION,
 };
 use crate::tn::PunctKind;
+use crate::user_dict::UserDict;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextSpan {
@@ -301,6 +303,7 @@ pub struct ZhFrontend {
     jieba: Jieba,
     lexicon: Lexicon,
     opencc: OpenCcT2S,
+    user_dict: UserDict,
 }
 
 impl Default for ZhFrontend {
@@ -350,7 +353,62 @@ impl ZhFrontend {
             jieba,
             lexicon: Lexicon::load_embedded(),
             opencc: OpenCcT2S::load_embedded(),
+            user_dict: UserDict::new(),
         }
+    }
+
+    /// Add or overwrite a runtime pronunciation override (`phrase` -> space-separated numbered `pinyin`).
+    /// Standard Mandarin tone sandhi still applies unless `add_pronunciation_literal` is used.
+    pub fn add_pronunciation(&mut self, phrase: &str, pinyin: &str) -> Result<(), String> {
+        let (key, entry) = user_dict::parse_rule(phrase, pinyin, false, &self.opencc)?;
+        self.user_dict.insert(key, entry);
+        Ok(())
+    }
+
+    /// Add or overwrite a literal runtime pronunciation override (`no_sandhi = true`),
+    /// preserving the exact requested tones through all sandhi passes and neural disambiguation.
+    pub fn add_pronunciation_literal(&mut self, phrase: &str, pinyin: &str) -> Result<(), String> {
+        let (key, entry) = user_dict::parse_rule(phrase, pinyin, true, &self.opencc)?;
+        self.user_dict.insert(key, entry);
+        Ok(())
+    }
+
+    /// Parse and merge rules from a UTF-8 user dictionary string. Atomic: on any parse error,
+    /// existing entries remain untouched and an `Err` with the 1-based line number is returned.
+    pub fn load_user_dict(&mut self, content: &str) -> Result<usize, String> {
+        let rules = user_dict::parse_dict_text(content, &self.opencc)?;
+        let count = rules.len();
+        for (key, entry) in rules {
+            self.user_dict.insert(key, entry);
+        }
+        Ok(count)
+    }
+
+    /// Parse and atomically replace all runtime user dictionary entries.
+    pub fn replace_user_dict(&mut self, content: &str) -> Result<usize, String> {
+        let rules = user_dict::parse_dict_text(content, &self.opencc)?;
+        let count = rules.len();
+        let mut next = UserDict::new();
+        for (key, entry) in rules {
+            next.insert(key, entry);
+        }
+        self.user_dict = next;
+        Ok(count)
+    }
+
+    /// Remove all runtime user dictionary entries, restoring exact default behavior.
+    pub fn clear_user_dict(&mut self) {
+        self.user_dict.clear();
+    }
+
+    /// Return the number of active runtime user dictionary entries.
+    pub fn user_dict_len(&self) -> usize {
+        self.user_dict.len()
+    }
+
+    #[inline]
+    fn active_user_dict(&self) -> Option<&UserDict> {
+        (!self.user_dict.is_empty()).then_some(&self.user_dict)
     }
 
     pub fn symbol_id(&self, sym: &str) -> Option<u8> {
@@ -532,7 +590,9 @@ impl ZhFrontend {
                         let wlen = word.tokens.len();
                         let allow_interior = neural.is_some()
                             && wlen >= 4
-                            && !(wlen == 4 && self.jieba.has_word(&word.surface));
+                            && !(wlen == 4
+                                && (self.jieba.has_word(&word.surface)
+                                    || self.user_dict.contains(&word.surface)));
                         let mut last_split = 0usize;
 
                         for (t_idx, tok) in word.tokens.iter().enumerate() {
@@ -624,7 +684,12 @@ impl ZhFrontend {
     /// Run full Mandarin TN -> G2P -> ordered clause-scoped sandhi -> `zh-l1-1` symbols & tones.
     pub fn frontend(&self, text: &str) -> FrontendOutput {
         let spans = tn::normalize(text, &self.opencc);
-        let mut items = g2p::g2p_spans(&spans, &self.jieba, &self.lexicon);
+        let mut items = g2p::g2p_spans_with_user_dict(
+            &spans,
+            &self.jieba,
+            &self.lexicon,
+            self.active_user_dict(),
+        );
 
         let has_words = items.iter().any(|it| match it {
             ClauseItem::Word(w) => !w.tokens.is_empty(),
@@ -699,6 +764,7 @@ impl ZhFrontend {
     ) {
         use g2p::ResolutionSource::{
             ContextRule, FixedSpan, KnownDefaultPhrase, LexiconPhrase, SingleCharFallback,
+            UserOverride,
         };
         /// Minimum top-1 softmax confidence for any neural override.
         const MIN_CONF: f32 = 0.75;
@@ -708,7 +774,11 @@ impl ZhFrontend {
         /// single-char fallbacks, or unsettled context rules.
         const KNOWN_MAX_RULE_PROB: f32 = 0.01;
 
-        if tok.no_sandhi || tok.source == FixedSpan || tok.settled || tok.is_erhua {
+        if tok.no_sandhi
+            || matches!(tok.source, FixedSpan | UserOverride)
+            || tok.settled
+            || tok.is_erhua
+        {
             return;
         }
         // `我得走了`: a subject before and a verb after `得` say more than the model does.
@@ -764,7 +834,12 @@ impl ZhFrontend {
     #[cfg(feature = "neural-yomi")]
     pub fn to_zh_l1_with_neural(&self, text: &str, yomi: &MiliYomiZh) -> FrontendOutput {
         let spans = tn::normalize(text, &self.opencc);
-        let mut items = g2p::g2p_spans(&spans, &self.jieba, &self.lexicon);
+        let mut items = g2p::g2p_spans_with_user_dict(
+            &spans,
+            &self.jieba,
+            &self.lexicon,
+            self.active_user_dict(),
+        );
 
         let has_words = items.iter().any(|it| match it {
             ClauseItem::Word(w) => !w.tokens.is_empty(),
@@ -891,7 +966,13 @@ impl ZhFrontend {
 
     /// Predict the pre-sandhi lexical CPP pinyin for character at `char_idx` inside `clean_sent`.
     pub fn predict_char_pinyin_cpp(&self, clean_sent: &str, char_idx: usize) -> String {
-        g2p::predict_char_cpp(clean_sent, char_idx, &self.jieba, &self.lexicon)
+        g2p::predict_char_cpp_with_user_dict(
+            clean_sent,
+            char_idx,
+            &self.jieba,
+            &self.lexicon,
+            self.active_user_dict(),
+        )
     }
 
     /// Predict per-char pre-sandhi CPP pinyin (`r5` for erhua) using precomputed `MiliYomiZh`
@@ -907,7 +988,12 @@ impl ZhFrontend {
         let chars: Vec<char> = clean_sent.chars().collect();
         let mut out = vec![String::new(); chars.len()];
         let spans = tn::normalize(clean_sent, &self.opencc);
-        let mut items = g2p::g2p_spans(&spans, &self.jieba, &self.lexicon);
+        let mut items = g2p::g2p_spans_with_user_dict(
+            &spans,
+            &self.jieba,
+            &self.lexicon,
+            self.active_user_dict(),
+        );
 
         for item in &mut items {
             let ClauseItem::Word(word) = item else {
@@ -955,7 +1041,12 @@ impl ZhFrontend {
         let chars: Vec<char> = clean_sent.chars().collect();
         let mut out = vec![String::new(); chars.len()];
         let spans = tn::normalize(clean_sent, &self.opencc);
-        let mut items = g2p::g2p_spans(&spans, &self.jieba, &self.lexicon);
+        let mut items = g2p::g2p_spans_with_user_dict(
+            &spans,
+            &self.jieba,
+            &self.lexicon,
+            self.active_user_dict(),
+        );
 
         for item in &mut items {
             let ClauseItem::Word(word) = item else {

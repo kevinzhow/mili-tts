@@ -19,6 +19,8 @@ The weights are at [kevinzhow/mili-tts](https://huggingface.co/kevinzhow/mili-tt
 中文简介：`mili-tts` 是一个面向端侧的轻量级中文语音合成系统。它包括零外部依赖的纯 Rust 中文前端 `zh_frontend`、可选的 `2.0 MB` 多音字与停顿模型 `mili-yomi-zh`，以及三个声音：苏晴、林溪（女声）和陆川（男声），每个声音是一个 `5.1 MB`（`Q8_0`）的模型文件。在浏览器里单线程合成约为实时的 `30` 倍（Ryzen 7 8845HS，支持 relaxed SIMD 的浏览器）。代码、模型和声音都以 Apache-2.0 许可开放，可以商用。
 
 
+> **`v0.3.3` (2027-01-01) — Runtime User Pronunciation Dictionaries, Bilingual FiLM Training Recipe & Pronunciation Fixes**: Adds runtime user pronunciation dictionaries with zero rebuild required across `zh_frontend` (`add_pronunciation`, `add_pronunciation_literal`, `load_user_dict`, `--user-dict`), `en_frontend` (`add_override`, `load_user_dict`, `--user-dict`), and WebAssembly `Mili` (`set_user_dict_zh`, `set_user_dict_en`, `clear_user_dicts`), plus a customization guide in this README. Publishes the sanitized `zh-en-l1-1` frozen trunk PyTorch checkpoint (`mili-tts-zh-en/trunk/`) on Hugging Face alongside `mili-tts-zh train-film` and `.pt` support in `export-film-gguf` (#31). Fixes `长按` (`chang2 an4`, #19), default `落下` (`luo4 xia4` with `la4` idiom guards, #14), and `codex` / `codices` stress (`K OW1 D EH2 K S`, #15).
+>
 > **`v0.3.2` (2027-01-01) — `zh_frontend` Prosodic Word-Boundary, Grammatical Neutral-Tone & OOV Locative Fix**: Frontend-only update (zero model weight changes, drop-in compatible with all `v0.3.1` GGUF weights at [`kevinzhow/mili-tts@v0.3.1`](https://huggingface.co/kevinzhow/mili-tts/tree/v0.3.1)). Constrains neural `#1` prosodic breaks to real word boundaries (suppressing intra-word splits while preserving inter-word breaks except before enclitics/particles), adds a Pass 0 grammatical neutral-tone rule for post-numeral/demonstrative classifier `个` and post-nominal locatives `里`/`上` (preserving lexical tone for `一` sandhi), and splits leading locatives `里`/`上` off HMM OOV tokens after nouns (e.g., `客厅 + 里荡开 -> 客厅 + 里 + 荡开`).
 >
 > **`v0.3.1` (2026-12-31) — Fixed `luchuan` `126 KiB` `.film.gguf` + `en_frontend` `"live"` Fix + `zh_frontend` Calibrated `merge_neural` Gating**: Drop-in `luchuan` adapter update for the unchanged `v0.3.0` frozen bilingual trunk (`suqing`, `linxi`, and trunk unchanged; `5.45 MB` total for all three voices) fixing vowel-onset lone-pulse pops (`11.63 -> 0.81/min` on 119 unseen ZH, `14.13 -> 0.69/min` on 120 ZH/EN/CS, `0/30` on `eval30`, exact `-18.80 LUFS`, `0` limiter hits, EN `s02` question rise `+2.7 -> +11.4 Hz`), plus `zh_frontend` calibrated `merge_neural` gating with rule-probability & provenance tiers (`58 -> 33` errors on 2,992 unseen modern-Chinese blind test) and `en_frontend` adverbial/object-complement `"live"` (`/laɪv/`) homograph disambiguation. See [`kevinzhow/mili-tts@v0.3.1`](https://huggingface.co/kevinzhow/mili-tts/tree/v0.3.1) (`mili-tts-zh-en/`).
@@ -63,6 +65,15 @@ The [kevinzhow/mili-tts](https://huggingface.co/kevinzhow/mili-tts) repository f
 
 ```text
 kevinzhow/mili-tts/
+├── mili-tts-zh-en/
+│   ├── mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf      # 4.83 MiB, frozen bilingual trunk
+│   ├── mili-tts-zh-en-v0.3.0-trunk-pn1p0-f16.gguf       # 8.83 MiB, frozen bilingual trunk (F16)
+│   ├── mili-tts-zh-en-v0.3.0-suqing-pn1p0-q8_0.film.gguf # 126 KiB, female FiLM voice adapter
+│   ├── mili-tts-zh-en-v0.3.0-linxi-pn1p0-q8_0.film.gguf  # 126 KiB, female FiLM voice adapter
+│   ├── mili-tts-zh-en-v0.3.0-luchuan-pn1p0-q8_0.film.gguf # 126 KiB, male FiLM voice adapter
+│   └── trunk/
+│       ├── last.pt                                       # sanitized zh-en-l1-1 trunk + mel_head + critics
+│       └── model/                                        # config.json + model.safetensors
 ├── mili-tts-zh/
 │   ├── mili-tts-zh-suqing-q8_0.gguf     # 4.82 MiB, female voice
 │   ├── mili-tts-zh-luchuan-q8_0.gguf    # 4.82 MiB, male voice
@@ -184,9 +195,91 @@ frontend = ZhFrontendClient()
 wave, utterances = speak(model, frontend, "你好，欢迎使用中文语音合成。", "suqing")
 ```
 
+## Customizing pronunciation rules (自定义前端发音规则)
+
+You can override Mandarin or English pronunciations at runtime without rebuilding the crate, or edit the built-in compile-time rule tables and open a pull request.
+
+### Runtime user pronunciation dictionary (no rebuild required)
+
+Both `zh_frontend` and `en_frontend` accept UTF-8 TSV or whitespace-separated user dictionaries. Blank lines and lines starting with `#` are ignored. Invalid lines return an error with a 1-based line number and leave existing overrides untouched.
+
+Mandarin rules (`zh_user_dict.tsv`) match longest phrases before `jieba` segmentation and take priority over the embedded lexicon, `polyphone_words.txt`, and `mili-yomi-zh`. Add a third column (`literal` or `no_sandhi`) or a trailing `!` to lock exact tones through tone sandhi:
+
+```tsv
+# <phrase><TAB><space-separated numbered pinyin>[<TAB>literal|no_sandhi]
+长按	chang2 an4
+许知遥	xu3 zhi1 yao2
+重行	chong2 hang2
+一二三	yi1 er4 san1	literal
+```
+
+English rules (`en_user_dict.tsv`) match case-insensitively before built-in tech overrides, CMUdict, acronyms, hyphen splits, and OOV rules. Vowels require ARPAbet stress digits (`0`, `1`, or `2`), and consonants take no digit:
+
+```tsv
+# <word><TAB><space-separated ARPAbet phones>
+codex	K OW1 D EH2 K S
+Mili	M IY1 L IY0
+CUDA	K UW1 D AH0
+```
+
+Rust API:
+
+```rust
+use en_frontend::EnFrontend;
+use zh_frontend::ZhFrontend;
+
+let mut zh = ZhFrontend::new();
+zh.add_pronunciation("许知遥", "xu3 zhi1 yao2")?;
+zh.add_pronunciation_literal("一二三", "yi1 er4 san1")?;
+zh.load_user_dict(include_str!("zh_user_dict.tsv"))?;
+let zh_out = zh.frontend("许知遥数到一二三。");
+zh.clear_user_dict();
+
+let mut en = EnFrontend::new();
+en.add_override("codex", "K OW1 D EH2 K S")?;
+en.load_user_dict(include_str!("en_user_dict.tsv"))?;
+let en_out = en.frontend("Run codex on CUDA.");
+en.clear_user_dict();
+```
+
+CLI (`--user-dict`):
+
+```sh
+./zh_frontend/target/release/zh-frontend --user-dict zh_user_dict.tsv --text "许知遥请长按电源键。"
+./zh_frontend/target/release/zh-frontend --yomi-gguf mili-yomi-zh-q8_0.gguf --user-dict zh_user_dict.tsv --batch-jsonl < input.jsonl
+./en_frontend/target/release/en-frontend --user-dict en_user_dict.tsv --text "Run codex on CUDA."
+./en_frontend/target/release/en-frontend --user-dict en_user_dict.tsv --batch-jsonl < input_en.jsonl
+```
+
+WebAssembly (`web/wasm`):
+
+```js
+const mili = new Mili();
+mili.set_user_dict_zh("许知遥\txu3 zhi1 yao2\n一二三\tyi1 er4 san1\tliteral\n");
+mili.set_user_dict_en("codex\tK OW1 D EH2 K S\nMili\tM IY1 L IY0\n");
+const sentences = JSON.parse(mili.read("许知遥正在测试 codex。"));
+mili.clear_user_dicts();
+```
+
+### Editing built-in compile-time rules and contributing PRs
+
+To fix a general pronunciation bug for all users, edit the built-in tables directly:
+
+- `zh_frontend/src/polyphone_words.txt`: Context-gated Mandarin polyphone phrase rules.
+- `zh_frontend/src/sandhi.rs`: Mandarin tone sandhi passes (grammatical neutral tones, `一`/`不`, AA reduplication, and 3-3 sandhi).
+- `en_frontend/src/overrides.rs`: Sorted lowercase `TECH_OVERRIDES`, pronounceable acronyms, and letter-spelled acronyms.
+
+Verify your changes before opening a pull request:
+
+```sh
+(cd zh_frontend && cargo test --all-targets)
+(cd en_frontend && cargo test --all-targets)
+(cd web/wasm && cargo test)
+```
+
 ## Training and GGUF export
 
-The `mili-tts` (alias `mili-tts-zh`) CLI provides `prepare-features`, `prepare-dataset`, `train`, `checkpoint`, `export-gguf`, `add-voice`, and `speak`.
+The `mili-tts` (alias `mili-tts-zh`) CLI provides `prepare-features`, `prepare-dataset`, `train`, `train-film`, `checkpoint`, `export-gguf`, `export-film-gguf`, `add-voice`, and `speak`.
 
 The training loop includes `channels_last` discriminators with precomputed MRD STFT magnitudes, in-place `leaky_relu`, Triton-fused FP32 feature-matching L1 loss, single-backward `gan_scale`, deferred metric synchronization, per-voice F0-nearest anchor initialization (`--anchor-voices`), milestone checkpoint export (`--save-milestones`), and multi-voice GGUF slicing (`--voices`).
 
@@ -230,6 +323,97 @@ mili-tts-zh export-gguf runs/m2_duo/model mili-tts-zh-suqing-q4_1.gguf \
 # 6. Enroll a new voice (Track A reference audio or Track B studio manifest) with torchfcpe tone-gate QC
 mili-tts-zh add-voice --ref-audio ref_15s.wav --voice my_voice_zh --out-dir runs/my_voice --license Apache-2.0 --dry-run
 mili-tts-zh add-voice --studio-manifest studio.jsonl --voice my_voice_zh --out-dir runs/my_voice --base-checkpoint base/model --license CC-BY-4.0 --dry-run
+```
+
+### Training a new bilingual (`zh-en-l1-1`) FiLM voice adapter
+
+You can train a `126 KiB` `Q8_0` `.film.gguf` voice adapter on top of the frozen `v0.3.0` bilingual `zh-en-l1-1` trunk. Every trunk weight stays bit-exact, so one shared `4.83 MiB` trunk GGUF serves any number of voices.
+
+#### 1. Download the frozen `zh-en-l1-1` trunk checkpoint
+
+Download `mili-tts-zh-en/trunk/` and the matching runtime trunk GGUF from `kevinzhow/mili-tts` on Hugging Face:
+
+```sh
+huggingface-cli download kevinzhow/mili-tts \
+  mili-tts-zh-en/trunk/last.pt \
+  mili-tts-zh-en/trunk/model/config.json \
+  mili-tts-zh-en/trunk/model/model.safetensors \
+  mili-tts-zh-en/mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf \
+  --local-dir checkpoints/
+```
+
+Use `mili-tts-zh-en/trunk/last.pt` (matching the `base/last.pt` layout) to include the pretrained `mel_head` and MPD/MRD discriminators. You can also pass `mili-tts-zh-en/trunk/model` (containing `model.safetensors` and `config.json`) to train directly from the safetensors weights.
+
+#### 2. Prepare ZH, EN, or mixed ZH+EN audio and MFA alignments
+
+Build both pure-Rust frontends before preparing data:
+
+```sh
+(cd zh_frontend && cargo build --release)
+(cd en_frontend && cargo build --release)
+```
+
+Extract 24 kHz acoustic features (`mel`, `prosody`, `wave`) into `<dataset_dir>/features/` with `mili-tts-zh prepare-features`, align Mandarin audio with Montreal Forced Aligner (`mandarin_mfa` v3.0) and English audio with `english_us_arpa` v3.0.0, and map each utterance into the `zh-en-l1-1` inventory (111 symbols, `pitch_values = 9`: Mandarin tones `1..5`, English vowel stress `6..8`, non-vowels `0`).
+
+Place `annotations.json`, `train.jsonl`, and `validation.jsonl` inside `<dataset_dir>/annotations/` alongside `<dataset_dir>/features/`:
+
+- `annotations.json` contains `{"complete": true, "fingerprint": "<sha256>", "identity": {"input": <zh-en-l1-1 input dict>}}`.
+- Each line of `train.jsonl` and `validation.jsonl` contains `id`, `speaker` (matching `--voice`), `text`, `text_hash`, `path` (relative path under `features/`), `frames`, `tokens` (`list[int]` in `1..110`), `stress` (`list[int]` in `0..8`), `durations` (`list[int]` summing to `frames`), `acoustic` (`Config.acoustic_fingerprint`), `annotation` (matching `annotations.json`), and `input` (matching `annotations.json`).
+
+The adapter supports Mandarin-only, English-only, or mixed ZH+EN manifests.
+
+#### 3. Train the FiLM adapter
+
+Run `mili-tts-zh train-film` on CUDA (uses `bf16` automatically) or CPU (`--device cpu --no-gan` for smoke checks):
+
+```sh
+mili-tts-zh train-film \
+  --trunk-checkpoint checkpoints/mili-tts-zh-en/trunk/last.pt \
+  --train data/my_voice/annotations/train.jsonl \
+  --validation data/my_voice/annotations/validation.jsonl \
+  --output runs/my_voice_film \
+  --voice my_voice \
+  --base-voice-index -1 \
+  --steps 5000
+```
+
+Set `--base-voice-index -1` (mean of the trunk voices) for a new speaker, or set `--base-voice-index 0` (`suqing`) or `1` (`linxi`) when adapting near one of the trunk voices. Pass `--resume runs/my_voice_film/last_film.pt` to continue an interrupted run. Training writes `last_film.pt`, `best_film.pt`, and FP16 safetensors (`my_voice_best_film_fp16.safetensors` and `my_voice_best_film_meta.json`), and verifies that the trunk SHA256 is unchanged before exiting.
+
+#### 4. Export to `.film.gguf` and run inference
+
+Export the trained checkpoint (`best_film.pt` or `*_best_film_fp16.safetensors`) to a `126 KiB` `Q8_0` `.film.gguf` adapter (or pass `--export-gguf` directly to `train-film`):
+
+```sh
+mili-tts-zh export-film-gguf \
+  --checkpoint runs/my_voice_film/best_film.pt \
+  --trunk-gguf checkpoints/mili-tts-zh-en/mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf \
+  --voice-name my_voice \
+  --license Apache-2.0 \
+  --quant q8_0 \
+  --film-1d-dtype f16 \
+  --phase-noise 1.0 \
+  --out runs/my_voice_film/mili-tts-zh-en-my_voice-q8_0.film.gguf
+```
+
+Run Python inference against the frozen trunk and exported `.film.gguf`:
+
+```python
+import soundfile as sf
+from mili_tts.mili_tts_zh.export_film_gguf import load_film_adapter_from_gguf
+from mili_tts.mili_tts_zh.film_adapter import MiliTTSV1FiLM
+from mili_tts.mili_tts_zh.train_film import load_frozen_trunk
+
+loaded = load_frozen_trunk("checkpoints/mili-tts-zh-en/trunk/model", device="cpu")
+adapter, base_voice_index, _ = load_film_adapter_from_gguf(
+    "runs/my_voice_film/mili-tts-zh-en-my_voice-q8_0.film.gguf", device="cpu"
+)
+model = MiliTTSV1FiLM(loaded.trunk, adapter=adapter, base_voice_index=base_voice_index).eval()
+
+sym_to_id = loaded.input_spec.symbol_to_id
+symbols = ["<bos>", "n", "i", ",", "h", "ao", "<eos>"]
+tones = [0, 0, 2, 0, 0, 3, 0]
+wave = model.synthesize_tokens([sym_to_id[s] for s in symbols], tones, phase_noise=1.0, seed=0)
+sf.write("my_voice_hello.wav", wave.numpy(), loaded.trunk.config.sample_rate, subtype="PCM_16")
 ```
 
 ### Training and exporting `mili-yomi-zh`

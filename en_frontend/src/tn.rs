@@ -5,6 +5,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::lexicon::CmuLexicon;
 use crate::overrides;
 use crate::symbols::Phone;
+use crate::user_dict::UserDict;
 use crate::TextSpan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1344,8 +1345,29 @@ fn emit_word_token(
     prev_was_comma: bool,
     prev_surface_cap: bool,
     lexicon: &CmuLexicon,
+    user_dict: Option<&UserDict>,
     out: &mut Vec<NormItem>,
 ) {
+    // Check runtime user dictionary first so user overrides win over acronyms, hyphens, and alphanumeric splits.
+    if let Some(ud) = user_dict {
+        let lower = raw.to_ascii_lowercase();
+        if ud.lookup(&lower).is_some() {
+            let letters_count = raw.chars().filter(|c| c.is_ascii_alphabetic()).count();
+            let is_all_caps = letters_count >= 2
+                && raw
+                    .chars()
+                    .all(|c| !c.is_ascii_alphabetic() || c.is_ascii_uppercase());
+            out.push(NormItem::Word {
+                surface: raw.to_string(),
+                lookup: lower,
+                is_all_caps: is_all_caps && !sent_all_caps,
+                fixed_phones: None,
+                span,
+            });
+            return;
+        }
+    }
+
     // Handle plural/possessive acronyms like `APIs`, `GPUs`, `LLMs`, `URLs`, `PDFs`, `API's`
     if let Some(stem) = raw.strip_suffix("'s").or_else(|| raw.strip_suffix('s')) {
         if stem.len() >= 2
@@ -1464,7 +1486,17 @@ fn emit_word_token(
                         push_word(out, &w, span);
                     }
                 } else {
-                    emit_word_token(p, span, sent_all_caps, None, false, false, lexicon, out);
+                    emit_word_token(
+                        p,
+                        span,
+                        sent_all_caps,
+                        None,
+                        false,
+                        false,
+                        lexicon,
+                        user_dict,
+                        out,
+                    );
                 }
             }
             return;
@@ -1548,6 +1580,17 @@ fn emit_word_token(
 
 /// Normalize raw English text into a sequence of `NormItem`s with exact original UTF-16 `TextSpan`s.
 pub fn normalize(text: &str, lexicon: &CmuLexicon) -> Vec<NormItem> {
+    normalize_with_user_dict(text, lexicon, None)
+}
+
+/// Normalize raw English text with an optional runtime `UserDict`.
+/// When `user_dict` is `None` or empty, runs with zero overhead and identical output.
+pub fn normalize_with_user_dict(
+    text: &str,
+    lexicon: &CmuLexicon,
+    user_dict: Option<&UserDict>,
+) -> Vec<NormItem> {
+    let user_dict = user_dict.filter(|ud| !ud.is_empty());
     let mapped = preprocess_chars(text);
     let toks = tokenize_raw(&mapped);
     let sent_all_caps = is_sentence_all_caps(&toks);
@@ -2084,7 +2127,17 @@ pub fn normalize(text: &str, lexicon: &CmuLexicon) -> Vec<NormItem> {
                     if idx > 0 {
                         push_word(&mut out, "slash", span);
                     }
-                    emit_word_token(p, span, sent_all_caps, None, false, false, lexicon, &mut out);
+                    emit_word_token(
+                        p,
+                        span,
+                        sent_all_caps,
+                        None,
+                        false,
+                        false,
+                        lexicon,
+                        user_dict,
+                        &mut out,
+                    );
                 }
                 last_was_number = false;
                 last_was_month = false;
@@ -2119,6 +2172,7 @@ pub fn normalize(text: &str, lexicon: &CmuLexicon) -> Vec<NormItem> {
             prev_was_comma,
             cap_before,
             lexicon,
+            user_dict,
             &mut out,
         );
         let low_full = t.to_ascii_lowercase();

@@ -7,6 +7,7 @@ pub mod overrides;
 pub mod splitter;
 pub mod symbols;
 pub mod tn;
+pub mod user_dict;
 pub mod weak_forms;
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use crate::symbols::{
     SYM_COMMA, SYM_DASH, SYM_ELLIPSIS, SYM_EOS, SYM_EXCLAM, SYM_PERIOD, SYM_QUESTION,
 };
 use crate::tn::{NormItem, PunctKind};
+use crate::user_dict::UserDict;
 use crate::weak_forms::{apply_weak_forms, ResolvedItem, ResolvedWord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,6 +363,7 @@ pub fn align_sentence_durations(
 
 pub struct EnFrontend {
     lexicon: CmuLexicon,
+    user_dict: UserDict,
 }
 
 impl Default for EnFrontend {
@@ -373,7 +376,53 @@ impl EnFrontend {
     pub fn new() -> Self {
         Self {
             lexicon: CmuLexicon::load_embedded(),
+            user_dict: UserDict::new(),
         }
+    }
+
+    /// Add or overwrite a runtime ARPAbet override for `word` (case-insensitive).
+    pub fn add_override(&mut self, word: &str, arpa: &str) -> Result<(), String> {
+        let (key, phones) = user_dict::parse_rule(word, arpa)?;
+        self.user_dict.insert(key, phones);
+        Ok(())
+    }
+
+    /// Parse and merge rules from a UTF-8 user dictionary string. Atomic: on any parse error,
+    /// existing entries remain untouched and an `Err` with the 1-based line number is returned.
+    pub fn load_user_dict(&mut self, content: &str) -> Result<usize, String> {
+        let rules = user_dict::parse_dict_text(content)?;
+        let count = rules.len();
+        for (key, phones) in rules {
+            self.user_dict.insert(key, phones);
+        }
+        Ok(count)
+    }
+
+    /// Parse and atomically replace all runtime user dictionary entries.
+    pub fn replace_user_dict(&mut self, content: &str) -> Result<usize, String> {
+        let rules = user_dict::parse_dict_text(content)?;
+        let count = rules.len();
+        let mut next = UserDict::new();
+        for (key, phones) in rules {
+            next.insert(key, phones);
+        }
+        self.user_dict = next;
+        Ok(count)
+    }
+
+    /// Remove all runtime user dictionary entries, restoring exact default behavior.
+    pub fn clear_user_dict(&mut self) {
+        self.user_dict.clear();
+    }
+
+    /// Return the number of active runtime user dictionary entries.
+    pub fn user_dict_len(&self) -> usize {
+        self.user_dict.len()
+    }
+
+    #[inline]
+    fn active_user_dict(&self) -> Option<&UserDict> {
+        (!self.user_dict.is_empty()).then_some(&self.user_dict)
     }
 
     pub fn lexicon(&self) -> &CmuLexicon {
@@ -415,7 +464,8 @@ impl EnFrontend {
         neural_yomi: Option<&dyn NeuralYomiEn>,
         neural_oov: Option<&dyn NeuralOovG2p>,
     ) -> FrontendDetailed {
-        let norm_items = tn::normalize(text, &self.lexicon);
+        let active_ud = self.active_user_dict();
+        let norm_items = tn::normalize_with_user_dict(text, &self.lexicon, active_ud);
 
         let mut word_indices: Vec<usize> = Vec::new();
         let mut words_lower: Vec<&str> = Vec::new();
@@ -457,9 +507,12 @@ impl EnFrontend {
                     let next_is_punct = item_idx + 1 < norm_items.len()
                         && matches!(norm_items[item_idx + 1], NormItem::Punct { .. });
 
-                    let (phones, source, is_override) = if let Some(fp) = fixed_phones {
-                        (fp.clone(), ResolutionSource::FixedSpan, false)
-                    } else if let Some(np) = neural_preds
+                    let (phones, source, is_override) =
+                        if let Some(up) = active_ud.and_then(|ud| ud.lookup(lookup)) {
+                            (up.to_vec(), ResolutionSource::FixedSpan, true)
+                        } else if let Some(fp) = fixed_phones {
+                            (fp.clone(), ResolutionSource::FixedSpan, false)
+                        } else if let Some(np) = neural_preds
                         .as_ref()
                         .and_then(|v| v.get(word_pos))
                         .and_then(|o| o.as_ref())

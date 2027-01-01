@@ -66,11 +66,17 @@ class AnnotatedDataset:
         for row in self.rows:
             if "durations" not in row:
                 raise ValueError(f"manifest row without durations: {row.get('id')}")
-            if row.get("input") != expected_input:
-                raise ValueError(
-                    f"tokens of {row.get('id')} do not match {self.input_spec.layout} "
-                    f"({len(self.input_spec.symbols)} symbols, pitch_values={self.input_spec.pitch_values})"
-                )
+            row_input = row.get("input")
+            if row_input != expected_input:
+                try:
+                    matched = isinstance(row_input, dict) and resolve_input_spec(row_input).identity == expected_input
+                except ValueError:
+                    matched = False
+                if not matched:
+                    raise ValueError(
+                        f"tokens of {row.get('id')} do not match {self.input_spec.layout} "
+                        f"({len(self.input_spec.symbols)} symbols, pitch_values={self.input_spec.pitch_values})"
+                    )
             if row.get("acoustic") != config.acoustic_fingerprint:
                 raise ValueError("acoustic feature settings differ from this configuration")
             if row.get("annotation") != self.annotation:

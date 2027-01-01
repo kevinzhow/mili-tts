@@ -1,9 +1,9 @@
 [package]
 name = "mili-web"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 license = "Apache-2.0"
-description = "mili-tts v0.3.2 in the browser: ZH-EN bilingual frontends, mili-yomi-zh, frozen trunk, and hot-swappable FiLM voice adapters in one WebAssembly module"
+description = "mili-tts v0.3.3 in the browser: ZH-EN bilingual frontends, mili-yomi-zh, frozen trunk, and hot-swappable FiLM voice adapters in one WebAssembly module"
 publish = false
 
 [lib]

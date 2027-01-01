@@ -469,3 +469,26 @@ fn cat8_spans_prosodic_restraint_hooks_and_cli() {
     assert!(mfa_out.contains("the\tDH IY0\n"), "mfa_out:\n{mfa_out}");
     assert!(mfa_out.contains("cuda\tK UW1 D AH0\n"), "mfa_out:\n{mfa_out}");
 }
+
+#[test]
+fn issue_15_codex_stress_and_common_names() {
+    let fe = EnFrontend::new();
+
+    let codex = fe.frontend("codex");
+    assert_eq!(codex.arpa, vec!["K", "OW1", "D", "EH2", "K", "S"]);
+
+    let codices = fe.frontend("codices");
+    assert_eq!(
+        codices.arpa,
+        vec!["K", "OW1", "D", "IH0", "S", "IY2", "Z"]
+    );
+
+    let david = fe.frontend("David");
+    assert_eq!(david.arpa, vec!["D", "EY1", "V", "IH0", "D"]);
+
+    let michael = fe.frontend("Michael");
+    assert_eq!(michael.arpa, vec!["M", "AY1", "K", "AH0", "L"]);
+
+    let meeting = fe.frontend("meeting");
+    assert_eq!(meeting.arpa, vec!["M", "IY1", "T", "IH0", "NG"]);
+}

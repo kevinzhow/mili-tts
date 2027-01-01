@@ -7,7 +7,7 @@
 
 use jieba_rs::Jieba;
 
-use crate::g2p::{ClauseItem, WordUnit};
+use crate::g2p::{ClauseItem, ResolutionSource, WordUnit};
 use crate::lexicon::Lexicon;
 
 #[derive(Clone, Copy)]
@@ -266,7 +266,11 @@ fn apply_grammatical_neutral_tones(words: &mut [WordUnit], jieba: &Jieba) {
         ) {
             for ti in 0..wlen {
                 let tok = &words[wi].tokens[ti];
-                if tok.ch != '个' || tok.no_sandhi || tok.syl.base_pinyin != "ge" || tok.syl.tone != 4
+                if tok.ch != '个'
+                    || tok.no_sandhi
+                    || tok.source == ResolutionSource::UserOverride
+                    || tok.syl.base_pinyin != "ge"
+                    || tok.syl.tone != 4
                 {
                     continue;
                 }
@@ -292,6 +296,7 @@ fn apply_grammatical_neutral_tones(words: &mut [WordUnit], jieba: &Jieba) {
         let last_tok = &words[wi].tokens[last_idx];
         if last_tok.ch == '里'
             && !last_tok.no_sandhi
+            && last_tok.source != ResolutionSource::UserOverride
             && last_tok.syl.base_pinyin == "li"
             && last_tok.syl.tone == 3
         {
@@ -331,6 +336,7 @@ fn apply_grammatical_neutral_tones(words: &mut [WordUnit], jieba: &Jieba) {
         // 3. Post-nominal locative enclitic `上` (`shang4 -> shang5`, preserving lexical_tone = 4).
         if last_tok.ch == '上'
             && !last_tok.no_sandhi
+            && last_tok.source != ResolutionSource::UserOverride
             && last_tok.syl.base_pinyin == "shang"
             && last_tok.syl.tone == 4
         {

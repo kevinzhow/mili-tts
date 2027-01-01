@@ -57,6 +57,8 @@ pub const TECH_OVERRIDES: &[(&str, &str)] = &[
     ("cloudflare", "K L AW1 D F L EH2 R"),
     ("cmake", "S IY1 M EY2 K"),
     ("co-op", "K OW1 AA2 P"),
+    ("codex", "K OW1 D EH2 K S"),
+    ("codices", "K OW1 D IH0 S IY2 Z"),
     ("colab", "K OW1 L AE2 B"),
     ("comfyui", "K AH1 M F IY0 Y UW2 AY1"),
     ("commonvoice", "K AA1 M AH0 N V OY1 S"),

@@ -9,6 +9,7 @@ use crate::lexicon::Lexicon;
 use crate::polyphone_words::{Core, PolyphoneWords};
 use crate::symbols::{parse_pinyin, ParsedSyllable, SYM_ER};
 use crate::tn::{NormSpan, PunctKind};
+use crate::user_dict::UserDict;
 use crate::TextSpan;
 
 /// Provenance of a token's pre-sandhi reading before optional neural disambiguation.
@@ -24,6 +25,8 @@ pub enum ResolutionSource {
     ContextRule,
     /// Fixed normalized span (digits, dates, telephone `yao1`, pre-phonemized English).
     FixedSpan,
+    /// Explicit runtime user pronunciation dictionary override.
+    UserOverride,
 }
 
 #[derive(Debug, Clone)]
@@ -51,7 +54,17 @@ impl CharToken {
     pub fn is_locked_phrase(&self) -> bool {
         matches!(
             self.source,
-            ResolutionSource::LexiconPhrase | ResolutionSource::FixedSpan
+            ResolutionSource::LexiconPhrase
+                | ResolutionSource::FixedSpan
+                | ResolutionSource::UserOverride
+        )
+    }
+
+    #[inline]
+    pub fn is_fixed_or_user(&self) -> bool {
+        matches!(
+            self.source,
+            ResolutionSource::FixedSpan | ResolutionSource::UserOverride
         )
     }
 }
@@ -74,7 +87,7 @@ fn default_syllable(ch: char, lexicon: &Lexicon) -> Option<ParsedSyllable> {
     lexicon.lookup_char(ch).map(|e| e.to_parsed())
 }
 
-fn is_hanzi_char(ch: char) -> bool {
+pub(crate) fn is_hanzi_char(ch: char) -> bool {
     let cp = ch as u32;
     (0x4E00..=0x9FFF).contains(&cp)
         || (0x3400..=0x4DBF).contains(&cp)
@@ -100,7 +113,7 @@ fn split_oov_leading_locatives(words: &mut Vec<WordUnit>, jieba: &Jieba, lexicon
             && word.pos == "x"
             && word.tokens.len() >= 2
             && matches!(word.tokens[0].ch, '里' | '上')
-            && word.tokens[0].source != ResolutionSource::FixedSpan
+            && !word.tokens[0].is_fixed_or_user()
             && !jieba.has_word(&word.surface)
             && !lexicon.has_phrase(&word.surface)
             && !lexicon.is_known_default(&word.surface)
@@ -180,9 +193,7 @@ fn resolve_hanzi_words(words: &mut Vec<WordUnit>, jieba: &Jieba, lexicon: &Lexic
             if words[wi..wi + k].iter().any(|w| {
                 w.is_pre_phonemized
                     || w.tokens.is_empty()
-                    || w.tokens
-                        .iter()
-                        .all(|t| t.source == ResolutionSource::FixedSpan)
+                    || w.tokens.iter().all(|t| t.is_fixed_or_user())
             }) {
                 continue;
             }
@@ -199,7 +210,7 @@ fn resolve_hanzi_words(words: &mut Vec<WordUnit>, jieba: &Jieba, lexicon: &Lexic
                             && matches!(w.pos.as_str(), "uj" | "ul" | "uz" | "p" | "c" | "d" | "y");
                         for tok in &mut w.tokens {
                             let parsed = entries[ei].to_parsed();
-                            if tok.source == ResolutionSource::FixedSpan
+                            if tok.is_fixed_or_user()
                                 || (function_word && tok.ch != '儿' && tok.syl != parsed)
                             {
                                 ei += 1;
@@ -328,6 +339,12 @@ fn resolve_hanzi_words(words: &mut Vec<WordUnit>, jieba: &Jieba, lexicon: &Lexic
                 let l0 = words[w0].tokens[t0].is_locked_phrase();
                 let l1 = words[w1].tokens[t1].is_locked_phrase();
                 let l2 = words[w2].tokens[t2].is_locked_phrase();
+                if words[w0].tokens[t0].source == ResolutionSource::UserOverride
+                    || words[w1].tokens[t1].source == ResolutionSource::UserOverride
+                    || words[w2].tokens[t2].source == ResolutionSource::UserOverride
+                {
+                    continue;
+                }
                 // Skip if either `A` is locked to an external adjacent phrase rather than `A一`/`一A`/`A一A`.
                 if (l0 || l2) && !l1 {
                     continue;
@@ -373,6 +390,9 @@ fn resolve_hanzi_words(words: &mut Vec<WordUnit>, jieba: &Jieba, lexicon: &Lexic
             continue;
         }
         let (w_idx, t_idx) = flat_map[fi];
+        if words[w_idx].tokens[t_idx].source == ResolutionSource::UserOverride {
+            continue;
+        }
         let is_dict_word_initial_er = t_idx == 0
             && words[w_idx].tokens.len() >= 2
             && jieba.has_word(&words[w_idx].surface);
@@ -411,6 +431,9 @@ fn resolve_hanzi_words(words: &mut Vec<WordUnit>, jieba: &Jieba, lexicon: &Lexic
     apply_polyphone_words(&flat_chars, &flat_map, words, jieba, lexicon);
 
     for (fi, &(w_idx, t_idx)) in flat_map.iter().enumerate() {
+        if words[w_idx].tokens[t_idx].source == ResolutionSource::UserOverride {
+            continue;
+        }
         if let Some(py) = counted_xing(&flat_chars, fi, jieba) {
             let tok = &mut words[w_idx].tokens[t_idx];
             set_pinyin(tok, py);
@@ -439,9 +462,13 @@ fn apply_polyphone_words(
     for word in words.iter() {
         let (own, after) = rest.split_at(word.tokens.len());
         rest = after;
+        let is_user = word
+            .tokens
+            .first()
+            .is_some_and(|t| t.source == ResolutionSource::UserOverride);
         let text: String = own.iter().collect();
-        if jieba.has_word(&text) || own.len() < 3 {
-            add(own.len(), jieba.has_word(&text));
+        if is_user || jieba.has_word(&text) || own.len() < 3 {
+            add(own.len(), is_user || jieba.has_word(&text));
         } else {
             for piece in jieba.cut(&text, false) {
                 add(piece.word.chars().count(), jieba.has_word(piece.word));
@@ -449,7 +476,7 @@ fn apply_polyphone_words(
         }
     }
     for (at, &(w_idx, t_idx)) in flat_map.iter().enumerate() {
-        if words[w_idx].tokens[t_idx].source == ResolutionSource::FixedSpan {
+        if words[w_idx].tokens[t_idx].is_fixed_or_user() {
             continue;
         }
         let extent = |i: usize| (extents[i].0, extents[i].1);
@@ -638,13 +665,18 @@ fn apply_zhe_context_rules(
         let prev = chars[fi - 1];
         let next = chars.get(fi + 1).copied().unwrap_or('\0');
         let (w_idx, t_idx) = flat_map[fi];
+        if words[w_idx].tokens[t_idx].source == ResolutionSource::UserOverride {
+            continue;
+        }
         match prev {
             '引' if next == '火' => set_pinyin(&mut words[w_idx].tokens[t_idx], "zhao2"),
             '蒙' if next == '\0'
                 || (next == '了' && chars.get(fi + 2).copied().unwrap_or('\0') == '\0') =>
             {
                 let (pw, pt) = flat_map[fi - 1];
-                set_pinyin(&mut words[pw].tokens[pt], "meng1");
+                if words[pw].tokens[pt].source != ResolutionSource::UserOverride {
+                    set_pinyin(&mut words[pw].tokens[pt], "meng1");
+                }
                 set_pinyin(&mut words[w_idx].tokens[t_idx], "zhao2");
             }
             '熏' if next == '了' || next == '\0' => {
@@ -740,7 +772,7 @@ fn apply_kong_rules(words: &mut [WordUnit]) {
                 continue;
             }
             if words[i].tokens[t_idx].no_sandhi
-                || words[i].tokens[t_idx].source == ResolutionSource::FixedSpan
+                || words[i].tokens[t_idx].is_fixed_or_user()
             {
                 continue;
             }
@@ -1905,8 +1937,66 @@ fn apply_pos_polyphone_rules(words: &mut [WordUnit], jieba: &Jieba) {
     }
 }
 
+fn tag_text_segment(
+    text: &str,
+    char_spans: &[TextSpan],
+    jieba: &Jieba,
+    lexicon: &Lexicon,
+    char_cursor: &mut usize,
+    run_words: &mut Vec<WordUnit>,
+) {
+    let tags = jieba.tag(text, true);
+    let mut local_char_idx = 0usize;
+    for t in tags {
+        if t.word.starts_with('》') {
+            mark_book_title_zhuan(run_words);
+        }
+        let mut tokens = Vec::new();
+        let mut surface = String::with_capacity(t.word.len());
+        for ch in t.word.chars() {
+            let tok_span = char_spans.get(local_char_idx).copied();
+            local_char_idx += 1;
+            if let Some(syl) = default_syllable(ch, lexicon) {
+                surface.push(ch);
+                tokens.push(CharToken {
+                    ch,
+                    lexical_tone: syl.tone,
+                    syl,
+                    no_sandhi: false,
+                    is_erhua: false,
+                    source: ResolutionSource::SingleCharFallback,
+                    settled: false,
+                    char_pos: *char_cursor,
+                    span: tok_span,
+                });
+            }
+            *char_cursor += 1;
+        }
+        if !tokens.is_empty() {
+            run_words.push(WordUnit {
+                surface,
+                pos: t.tag.to_string(),
+                tokens,
+                is_pre_phonemized: false,
+            });
+        }
+    }
+}
+
 /// Convert normalized `NormSpan`s into `Vec<ClauseItem>` ready for clause-scoped sandhi.
 pub fn g2p_spans(spans: &[NormSpan], jieba: &Jieba, lexicon: &Lexicon) -> Vec<ClauseItem> {
+    g2p_spans_with_user_dict(spans, jieba, lexicon, None)
+}
+
+/// Convert normalized `NormSpan`s into `Vec<ClauseItem>` with optional runtime user overrides.
+/// When `user_dict` is `None` or empty, executes the exact default path with zero overhead.
+pub fn g2p_spans_with_user_dict(
+    spans: &[NormSpan],
+    jieba: &Jieba,
+    lexicon: &Lexicon,
+    user_dict: Option<&UserDict>,
+) -> Vec<ClauseItem> {
+    let user_dict = user_dict.filter(|ud| !ud.is_empty());
     let mut items: Vec<ClauseItem> = Vec::new();
     let mut char_cursor = 0usize;
     let mut run_words: Vec<WordUnit> = Vec::new();
@@ -1995,41 +2085,94 @@ pub fn g2p_spans(spans: &[NormSpan], jieba: &Jieba, lexicon: &Lexicon) -> Vec<Cl
                 }
             }
             NormSpan::Text { text, char_spans } => {
-                let tags = jieba.tag(text, true);
-                let mut local_char_idx = 0usize;
-                for t in tags {
-                    if t.word.starts_with('》') {
-                        mark_book_title_zhuan(&mut run_words);
-                    }
-                    let mut tokens = Vec::new();
-                    let mut surface = String::with_capacity(t.word.len());
-                    for ch in t.word.chars() {
-                        let tok_span = char_spans.get(local_char_idx).copied();
-                        local_char_idx += 1;
-                        if let Some(syl) = default_syllable(ch, lexicon) {
+                let Some(ud) = user_dict else {
+                    tag_text_segment(
+                        text,
+                        char_spans,
+                        jieba,
+                        lexicon,
+                        &mut char_cursor,
+                        &mut run_words,
+                    );
+                    continue;
+                };
+
+                let chars: Vec<char> = text.chars().collect();
+                let mut byte_pos = Vec::with_capacity(chars.len() + 1);
+                for (b, _) in text.char_indices() {
+                    byte_pos.push(b);
+                }
+                byte_pos.push(text.len());
+
+                let mut i = 0usize;
+                let mut seg_start = 0usize;
+                while i < chars.len() {
+                    if let Some((mlen, entry)) = ud.longest_match(&chars, i) {
+                        if i > seg_start {
+                            let sub_text = &text[byte_pos[seg_start]..byte_pos[i]];
+                            let sub_spans = if seg_start < char_spans.len() {
+                                &char_spans[seg_start..i.min(char_spans.len())]
+                            } else {
+                                &[]
+                            };
+                            tag_text_segment(
+                                sub_text,
+                                sub_spans,
+                                jieba,
+                                lexicon,
+                                &mut char_cursor,
+                                &mut run_words,
+                            );
+                        }
+                        let mut tokens = Vec::with_capacity(mlen);
+                        let mut surface = String::with_capacity(mlen * 3);
+                        for k in 0..mlen {
+                            let ch = chars[i + k];
+                            let syl = entry.syllables[k].clone();
+                            let is_erhua =
+                                ch == '儿' && syl.tone == 5 && syl.final_id == SYM_ER;
+                            let tok_span = char_spans.get(i + k).copied();
                             surface.push(ch);
                             tokens.push(CharToken {
                                 ch,
                                 lexical_tone: syl.tone,
                                 syl,
-                                no_sandhi: false,
-                                is_erhua: false,
-                                source: ResolutionSource::SingleCharFallback,
-                                settled: false,
+                                no_sandhi: entry.no_sandhi,
+                                is_erhua,
+                                source: ResolutionSource::UserOverride,
+                                settled: true,
                                 char_pos: char_cursor,
                                 span: tok_span,
                             });
+                            char_cursor += 1;
                         }
-                        char_cursor += 1;
-                    }
-                    if !tokens.is_empty() {
                         run_words.push(WordUnit {
                             surface,
-                            pos: t.tag.to_string(),
+                            pos: "nz".to_string(),
                             tokens,
                             is_pre_phonemized: false,
                         });
+                        i += mlen;
+                        seg_start = i;
+                    } else {
+                        i += 1;
                     }
+                }
+                if seg_start < chars.len() {
+                    let sub_text = &text[byte_pos[seg_start]..];
+                    let sub_spans = if seg_start < char_spans.len() {
+                        &char_spans[seg_start..char_spans.len()]
+                    } else {
+                        &[]
+                    };
+                    tag_text_segment(
+                        sub_text,
+                        sub_spans,
+                        jieba,
+                        lexicon,
+                        &mut char_cursor,
+                        &mut run_words,
+                    );
                 }
             }
         }
@@ -2069,6 +2212,9 @@ fn mark_book_title_zhuan(run_words: &mut [WordUnit]) {
         return;
     }
     if let Some(tok) = run_words.last_mut().and_then(|w| w.tokens.last_mut()) {
+        if tok.source == ResolutionSource::UserOverride {
+            return;
+        }
         set_pinyin(tok, "zhuan4");
         tok.source = ResolutionSource::FixedSpan;
         tok.settled = true;
@@ -2130,6 +2276,36 @@ pub fn predict_char_cpp(
     jieba: &Jieba,
     lexicon: &Lexicon,
 ) -> String {
+    predict_char_cpp_with_user_dict(clean_sent, char_idx, jieba, lexicon, None)
+}
+
+/// Same as `predict_char_cpp`, honoring an optional runtime `UserDict`.
+pub fn predict_char_cpp_with_user_dict(
+    clean_sent: &str,
+    char_idx: usize,
+    jieba: &Jieba,
+    lexicon: &Lexicon,
+    user_dict: Option<&UserDict>,
+) -> String {
+    if let Some(ud) = user_dict.filter(|u| !u.is_empty()) {
+        let chars: Vec<char> = clean_sent.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            if let Some((mlen, entry)) = ud.longest_match(&chars, i) {
+                if char_idx >= i && char_idx < i + mlen {
+                    let k = char_idx - i;
+                    let syl = &entry.syllables[k];
+                    if chars[char_idx] == '儿' && syl.tone == 5 && syl.final_id == SYM_ER {
+                        return "r5".to_string();
+                    }
+                    return syl.to_cpp_pinyin();
+                }
+                i += mlen;
+            } else {
+                i += 1;
+            }
+        }
+    }
     let tags = jieba.tag(clean_sent, true);
     let mut words: Vec<WordUnit> = Vec::new();
     let mut cur_char = 0usize;
