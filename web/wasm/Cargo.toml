@@ -1,9 +1,9 @@
 [package]
 name = "mili-web"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 license = "Apache-2.0"
-description = "mili-tts v0.3.4 in the browser: ZH-EN bilingual frontends, mili-yomi-zh, frozen trunk, hot-swappable FiLM voice adapters, and zero-retrain singing in one WebAssembly module"
+description = "mili-tts v0.3.5 in the browser: ZH-EN bilingual frontends, mili-yomi-zh, frozen trunk, hot-swappable FiLM voice adapters, and zero-retrain singing in one WebAssembly module"
 publish = false
 
 [lib]
@@ -12,8 +12,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 zh_frontend = { path = "../../zh_frontend", features = ["neural-yomi"] }
 en_frontend = { path = "../../en_frontend" }
-chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "b174fc83163900f704565b219b3984ee6ea2c7eb" }
-chibi-tts = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "b174fc83163900f704565b219b3984ee6ea2c7eb" }
+chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "d47674645dfafd134ba8099ca83a35a155a7daa0" }
+chibi-tts = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "d47674645dfafd134ba8099ca83a35a155a7daa0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wasm-bindgen = "=0.2.130"
