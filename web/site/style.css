@@ -17,8 +17,13 @@ header { display: flex; gap: 24px; align-items: center; background: var(--field)
 .name img { border-radius: 9px; outline: 2px solid rgb(255 253 244 / .25) }
 
 .stage { background: var(--field); color: var(--grain); padding-block: 28px 40px }
+.stage-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 20px; margin-bottom: 20px }
 h1 { font-size: clamp(28px, 5.2vw, 46px); line-height: 1.25; font-weight: 800; margin: 0; text-wrap: balance }
-.lead { margin: 8px 0 24px; font-size: 18px }
+.lead { margin: 8px 0 0; font-size: 18px }
+.mode-switch { display: inline-flex; padding: 4px; border-radius: 24px; background: var(--deep); flex-shrink: 0 }
+.mode-switch button { min-height: 38px; padding: 0 22px; border: 0; border-radius: 20px; background: transparent; color: #cfe3d8; font: 800 15px var(--words); cursor: pointer }
+.mode-switch button.active { background: var(--grain); color: var(--field) }
+.mode-switch button:hover:not(.active) { color: var(--grain) }
 form { background: var(--grain); color: var(--ink); border-radius: 20px; padding: 18px 20px }
 textarea { display: block; width: 100%; border: 0; background: none; color: inherit; font: 600 22px/1.6 var(--words); resize: vertical; min-height: 72px; padding: 0 }
 textarea:focus { outline: none }
@@ -26,16 +31,38 @@ form:focus-within { outline: 3px solid var(--husk) }
 .controls { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; margin-top: 12px }
 .controls label { display: flex; gap: 10px; align-items: center; font-size: 15px; font-weight: 700; color: var(--soft) }
 .controls input { width: 116px; accent-color: var(--field) }
-#voices { display: flex; border: 0; padding: 4px; margin: 0; border-radius: 22px; background: #e6eee9 }
-#voices[hidden] { display: none }
-.controls #voices label { min-height: 36px; padding: 0 18px; border-radius: 18px; cursor: pointer }
-#voices label:has(:checked) { background: var(--field); color: var(--grain) }
-#voices label:has(:focus-visible) { outline: 3px solid var(--husk); outline-offset: 2px }
-#voices input { position: absolute; opacity: 0; width: 1px }
+#voices, .pill-group { display: flex; flex-wrap: wrap; border: 0; padding: 4px; margin: 0; border-radius: 22px; background: #e6eee9 }
+#voices[hidden], .pill-group[hidden] { display: none }
+.controls #voices label, .controls .pill-group label { min-height: 36px; padding: 0 16px; border-radius: 18px; cursor: pointer }
+#voices label:has(:checked), .pill-group label:has(:checked) { background: var(--field); color: var(--grain) }
+#voices label:has(:focus-visible), .pill-group label:has(:focus-visible) { outline: 3px solid var(--husk); outline-offset: 2px }
+#voices input, .pill-group input { position: absolute; opacity: 0; width: 1px }
+.sing-row { margin-top: 10px }
+.duo-badge { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border-radius: 18px; background: #eef4f0; color: var(--deep); font-size: 14px; font-weight: 800 }
+.duo-badge[hidden] { display: none }
+.check-label { cursor: pointer; user-select: none }
+.check-label input { width: 18px; height: 18px; margin: 0; accent-color: var(--field); cursor: pointer }
 output { min-width: 4.2em; font-variant-numeric: tabular-nums }
-#go { margin-left: auto; min-width: 148px; min-height: 48px; padding: 0 26px; border: 0; border-radius: 24px; background: var(--field); color: var(--grain); font: 800 17px var(--words); font-variant-numeric: tabular-nums; cursor: pointer }
-#go:hover { background: var(--deep) }
-#go:disabled { background: #dbe5df; color: var(--soft); cursor: default }
+#go, #sing-go { margin-left: auto; min-width: 148px; min-height: 48px; padding: 0 26px; border: 0; border-radius: 24px; background: var(--field); color: var(--grain); font: 800 17px var(--words); font-variant-numeric: tabular-nums; cursor: pointer }
+#go:hover, #sing-go:hover { background: var(--deep) }
+#go:disabled, #sing-go:disabled { background: #dbe5df; color: var(--soft); cursor: default }
+
+.sing-viz { min-height: 112px; margin-top: 22px; padding: 14px 18px; border-radius: 16px; background: rgb(18 75 52 / .55) }
+.sing-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; margin-bottom: 10px }
+.sing-meta strong { font-size: 19px; color: var(--grain) }
+.sing-meta span { font-size: 14px; color: #cfe3d8 }
+.sing-bars { display: flex; align-items: flex-end; gap: 3px; height: 54px }
+.sing-bars s { flex: 1; min-width: 3px; max-width: 10px; border-radius: 4px; background: #5c9a7f; transition: background .08s }
+.sing-bars s.said { background: var(--grain) }
+.sing-bars s.now { background: var(--husk) }
+#sing-save { margin-left: 12px; font-weight: 800 }
+
+#samples, .presets { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px }
+#samples button, .presets button { border: 0; border-radius: 22px; min-height: 44px; padding: 8px 18px; background: var(--deep); color: var(--grain); font: 600 16px/1.5 var(--words); text-align: left; cursor: pointer }
+#samples small, .presets small { display: block; font: 500 13px/1.4 var(--words); color: #cfe3d8 }
+#samples button:hover, .presets button:hover { background: #0d3a28 }
+.presets button.active { background: var(--grain); color: var(--field) }
+.presets button.active small { color: var(--soft) }
 
 #rice { min-height: 148px; margin-top: 26px }
 #rice p { display: flex; flex-wrap: wrap; gap: 10px 9px; margin: 0 0 14px }
@@ -52,11 +79,6 @@ output { min-width: 4.2em; font-variant-numeric: tabular-nums }
 .status { margin: 0; min-height: 30px }
 #save { margin-left: 12px; font-weight: 800 }
 
-#samples { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px }
-#samples button { border: 0; border-radius: 22px; min-height: 44px; padding: 8px 18px; background: var(--deep); color: var(--grain); font: 600 16px/1.5 var(--words); text-align: left; cursor: pointer }
-#samples small { display: block; font: 500 14px/1.45 var(--words); color: #cfe3d8 }
-#samples button:hover { background: #0d3a28 }
-
 main > section:not(.stage) { padding-block: 44px 0 }
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 24px 40px }
 .facts strong { font-size: 44px; font-weight: 900; line-height: 1.1; color: var(--field) }
@@ -71,8 +93,9 @@ ul { padding-left: 1.3em; margin: 0 }
 footer { padding-block: 56px 40px; color: var(--soft); font-size: 15px }
 
 @media (max-width: 560px) {
-  #go { width: 100%; margin: 4px 0 0 }
-  .controls { gap: 8px 16px }
+  #go, #sing-go { width: 100%; margin: 4px 0 0 }
+  .controls { gap: 8px 14px }
+  .stage-head { align-items: flex-start }
   .figure { display: block; overflow-x: auto }
   .figure img { width: 900px; max-width: none }
 }

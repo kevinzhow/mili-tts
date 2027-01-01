@@ -1,0 +1,357 @@
+// Public-domain singing, 2-voice female harmony/canon (suqing + linxi), and rap presets
+// plus lightweight pure-JS Float32 accompaniment synthesis (zero external audio downloads).
+
+export const SING_VOICES = ["linxi", "suqing"];
+export const SING_LEAD_FRAMES = 4;
+
+export const SONGS = [
+  {
+    id: "molihua",
+    title: { zh: "《茉莉花》", en: "Jasmine Flower (Mòlìhuā)" },
+    subtitle: { zh: "江苏民歌 · 独唱 / 双声部", en: "Chinese folk · Solo / Duet" },
+    defaultForm: "solo",
+    defaultVoice: "linxi",
+    bpm: 92,
+    lyrics: "好一朵美丽的茉莉花，好一朵美丽的茉莉花，芬芳美丽满枝桠，又香又白人人夸。",
+    // Key of C major: 1=C4(60) 2=D4(62) 3=E4(64) 5=G4(67) 6=A4(69) 1'=C5(72)
+    lead: [
+      64, 64, 67, 69, 72, 69, 67, 69, 67, 0,
+      64, 64, 67, 69, 72, 69, 67, 69, 67, 0,
+      67, 67, 67, 64, 67, 69, 67, 0,
+      64, 62, 64, 67, 64, 62, 60, 0,
+    ],
+    // Gentle upper/lower pentatonic harmony for suqing soprano over linxi lead
+    harmony: [
+      67, 67, 72, 72, 76, 72, 72, 72, 72, 0,
+      67, 67, 72, 72, 76, 72, 72, 72, 72, 0,
+      72, 72, 72, 67, 72, 74, 72, 0,
+      67, 67, 67, 72, 67, 67, 64, 0,
+    ],
+    beats: [
+      1.0, 0.5, 0.5, 0.5, 0.5, 1.0, 1.0, 0.5, 2.0, 0.5,
+      1.0, 0.5, 0.5, 0.5, 0.5, 1.0, 1.0, 0.5, 2.0, 0.5,
+      1.0, 1.0, 1.0, 0.5, 0.5, 1.0, 2.5, 0.5,
+      1.0, 0.5, 0.5, 1.0, 0.5, 0.5, 3.0, 1.0,
+    ],
+    canonDelayBeats: 4,
+    chords: [
+      [0, 4, [48, 55, 60, 64]], [4, 4, [53, 57, 60, 65]],
+      [8, 4, [48, 55, 60, 64]], [12, 4, [55, 59, 62, 67]],
+      [16, 4, [48, 55, 60, 64]], [20, 4, [53, 57, 60, 65]],
+      [24, 4, [55, 59, 62, 67]], [28, 4, [48, 55, 60, 64]],
+    ],
+  },
+  {
+    id: "ode_to_joy",
+    title: { zh: "《欢乐颂》", en: "Ode to Joy" },
+    subtitle: { zh: "贝多芬 · 苏晴+林溪双声部合唱", en: "Beethoven · Su Qing + Lin Xi duet" },
+    defaultForm: "duet",
+    defaultVoice: "linxi",
+    bpm: 104,
+    lyrics: "欢乐女神圣洁美丽，灿烂光芒照大地，我们心中充满热情，来到你的圣殿里。",
+    lead: [
+      64, 64, 65, 67,  67, 65, 64, 62,  60, 60, 62, 64,  64, 62, 62, 0,
+      64, 64, 65, 67,  67, 65, 64, 62,  60, 60, 62, 64,  62, 60, 60, 0,
+    ],
+    harmony: [
+      67, 67, 69, 72,  71, 69, 67, 67,  64, 64, 65, 67,  67, 67, 67, 0,
+      67, 67, 69, 72,  71, 69, 67, 67,  64, 64, 65, 67,  65, 64, 64, 0,
+    ],
+    beats: [
+      1.0, 1.0, 1.0, 1.0,  1.0, 1.0, 1.0, 1.0,  1.0, 1.0, 1.0, 1.0,  1.5, 0.5, 1.65, 0.35,
+      1.0, 1.0, 1.0, 1.0,  1.0, 1.0, 1.0, 1.0,  1.0, 1.0, 1.0, 1.0,  1.5, 0.5, 1.8, 0.2,
+    ],
+    canonDelayBeats: 4,
+    chords: [
+      [0, 2, [48, 55, 60, 64]], [2, 1, [53, 57, 60]], [3, 1, [52, 55, 60]],
+      [4, 1, [55, 59, 62]], [5, 1, [50, 53, 57]], [6, 1, [48, 52, 55]], [7, 1, [43, 50, 55]],
+      [8, 2, [48, 52, 55]], [10, 1, [43, 50, 53]], [11, 1, [48, 52, 55]],
+      [12, 1.5, [48, 52, 55]], [13.5, 2.5, [43, 50, 55]],
+      [16, 2, [48, 55, 60, 64]], [18, 1, [53, 57, 60]], [19, 1, [52, 55, 60]],
+      [20, 1, [55, 59, 62]], [21, 1, [50, 53, 57]], [22, 1, [48, 52, 55]], [23, 1, [43, 50, 55]],
+      [24, 2, [48, 52, 55]], [26, 1, [43, 50, 53]], [27, 1, [48, 52, 55]],
+      [28, 1.5, [43, 50, 53]], [29.5, 2.5, [48, 52, 55, 60]],
+    ],
+  },
+  {
+    id: "twinkle",
+    title: { zh: "《小星星》双语", en: "Twinkle Twinkle (EN + ZH)" },
+    subtitle: { zh: "中英双语 · 双声部和声", en: "Bilingual · 2-voice harmony" },
+    defaultForm: "duet",
+    defaultVoice: "linxi",
+    bpm: 100,
+    lyrics: "Twinkle twinkle little star, how I wonder what you are. 一闪一闪亮晶晶，满天都是小星星。",
+    lead: [
+      60, 60, 67, 67, 69, 69, 67, 0,  65, 65, 64, 64, 62, 62, 60, 0,
+      60, 60, 67, 67, 69, 69, 67, 0,  65, 65, 64, 64, 62, 62, 60, 0,
+    ],
+    harmony: [
+      64, 64, 72, 72, 72, 72, 71, 0,  69, 69, 67, 67, 65, 65, 64, 0,
+      64, 64, 72, 72, 72, 72, 71, 0,  69, 69, 67, 67, 65, 65, 64, 0,
+    ],
+    beats: [
+      1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 0.5,  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 0.5,
+      1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 0.5,  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 0.5,
+    ],
+    canonDelayBeats: 4,
+    chords: [
+      [0, 4, [48, 52, 55, 60]], [4, 2, [53, 57, 60]], [6, 2, [43, 50, 55]],
+      [8, 2, [53, 57, 60]], [10, 2, [48, 52, 55]], [12, 2, [43, 50, 53]], [14, 2, [48, 52, 55]],
+      [16, 4, [48, 52, 55, 60]], [20, 2, [53, 57, 60]], [22, 2, [43, 50, 55]],
+      [24, 2, [53, 57, 60]], [26, 2, [48, 52, 55]], [28, 2, [43, 50, 53]], [30, 2, [48, 52, 55]],
+    ],
+  },
+  {
+    id: "frere_jacques",
+    title: { zh: "《两只老虎》轮唱", en: "Frère Jacques (Canon)" },
+    subtitle: { zh: "双声部卡农轮唱 · 苏晴+林溪", en: "2-voice round · Su Qing + Lin Xi" },
+    defaultForm: "canon",
+    defaultVoice: "suqing",
+    bpm: 112,
+    lyrics: "两只老虎，两只老虎，跑得快，跑得快，一只没有眼睛，一只没有尾巴，真奇怪，真奇怪。",
+    lead: [
+      60, 62, 64, 60,  60, 62, 64, 60,
+      64, 65, 67, 0,   64, 65, 67, 0,
+      67, 69, 67, 65, 64, 60,  67, 69, 67, 65, 64, 60,
+      60, 55, 60, 0,   60, 55, 60, 0,
+    ],
+    harmony: [
+      64, 65, 67, 64,  64, 65, 67, 64,
+      67, 69, 72, 0,   67, 69, 72, 0,
+      72, 74, 72, 69, 67, 64,  72, 74, 72, 69, 67, 64,
+      64, 62, 64, 0,   64, 62, 64, 0,
+    ],
+    beats: [
+      1.0, 1.0, 1.0, 1.0,  1.0, 1.0, 1.0, 1.0,
+      1.0, 1.0, 1.75, 0.25, 1.0, 1.0, 1.75, 0.25,
+      0.5, 0.5, 0.5, 0.5, 1.0, 1.0,  0.5, 0.5, 0.5, 0.5, 1.0, 1.0,
+      1.0, 1.0, 1.75, 0.25, 1.0, 1.0, 1.75, 0.25,
+    ],
+    canonDelayBeats: 4,
+    chords: [
+      [0, 4, [48, 52, 55]], [4, 4, [48, 52, 55]],
+      [8, 4, [48, 52, 55]], [12, 4, [48, 52, 55]],
+      [16, 4, [48, 52, 55]], [20, 4, [48, 52, 55]],
+      [24, 4, [48, 55, 60]], [28, 4, [48, 55, 60]],
+      [32, 4, [48, 52, 55]],
+    ],
+  },
+  {
+    id: "mili_rap",
+    title: { zh: "《米粒说唱》", en: "Mili Rap" },
+    subtitle: { zh: "卡点说唱 · 林溪 / 苏晴", en: "Beat-locked rap · Lin Xi / Su Qing" },
+    defaultForm: "rap",
+    defaultVoice: "linxi",
+    bpm: 92,
+    lyrics: [
+      "一粒米大小，装下双语声音",
+      "五兆的底座，离线也能运行",
+      "苏晴配林溪，声线一键切换",
+      "轻量适配器，就在网页里面",
+      "中英来混读，吐字清晰流畅",
+      "不用改权重，照样开口欢唱",
+      "节奏踩稳点，说唱轻松上场",
+      "米粒浏览器，声音自由绽放",
+    ].join("\n"),
+    lead: [64, 64, 67, 69, 67, 64, 62, 60],
+    harmony: [67, 67, 72, 72, 72, 67, 67, 64],
+    beats: [1, 1, 1, 1, 1, 1, 1, 1],
+    canonDelayBeats: 4,
+    chords: [],
+  },
+];
+
+export function midiToHz(midi) {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+/** Synthesizes a soft warm Rhodes-like plucked chord backing track. */
+export function synthChordBacking(chords, bpm, totalSamples, sr, leadSamples, gain = 0.085) {
+  const out = new Float32Array(totalSamples);
+  if (!chords?.length) return out;
+  const secPerBeat = 60 / bpm;
+  for (const [startBeat, durBeats, notes] of chords) {
+    const start = leadSamples + Math.round(startBeat * secPerBeat * sr);
+    const len = Math.round(durBeats * secPerBeat * sr);
+    const attack = Math.round(0.025 * sr);
+    const release = Math.round(0.14 * sr);
+    const norm = gain / Math.sqrt(notes.length);
+    for (let ni = 0; ni < notes.length; ni++) {
+      const hz = midiToHz(notes[ni]);
+      const w = (2 * Math.PI * hz) / sr;
+      const strum = ni * Math.round(0.012 * sr);
+      for (let i = 0; i < len; i++) {
+        const idx = start + strum + i;
+        if (idx >= totalSamples) break;
+        const t = i / sr;
+        const decay = Math.exp(-t * 1.8);
+        const atk = i < attack ? i / attack : 1;
+        const rel = i + release > len ? (len - i) / release : 1;
+        const env = atk * rel * (0.35 + 0.65 * decay);
+        const ph = w * i;
+        const tone =
+          Math.sin(ph) +
+          0.24 * Math.sin(2 * ph) * Math.exp(-t * 3.0) +
+          0.08 * Math.sin(3 * ph) * Math.exp(-t * 5.0);
+        out[idx] += tone * env * norm;
+      }
+    }
+  }
+  return out;
+}
+
+/** Synthesizes a lightweight boom-bap kick/snare/hi-hat + warm sub-bass groove for rap. */
+export function synthRapBeat(totalBeats, bpm, totalSamples, sr) {
+  const out = new Float32Array(totalSamples);
+  const secPerBeat = 60 / bpm;
+  let rng = 0x12345678 >>> 0;
+  const nextNoise = () => {
+    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+    return ((rng >>> 8) / 16777216) * 2 - 1;
+  };
+  const bassPattern = [45, 45, 48, 43];
+
+  for (let beat = 0; beat < totalBeats; beat++) {
+    const step = beat % 4;
+    const beatStart = Math.round(beat * secPerBeat * sr);
+
+    if (step === 0 || step === 2) {
+      const kickLen = Math.round(0.18 * sr);
+      let phase = 0;
+      for (let i = 0; i < kickLen; i++) {
+        const idx = beatStart + i;
+        if (idx >= totalSamples) break;
+        const t = i / sr;
+        const freq = 48 + 105 * Math.exp(-t * 28);
+        phase += (2 * Math.PI * freq) / sr;
+        out[idx] += Math.sin(phase) * Math.exp(-t * 14) * 0.30;
+      }
+    }
+
+    if (step === 1 || step === 3) {
+      const snareLen = Math.round(0.14 * sr);
+      let lp = 0;
+      for (let i = 0; i < snareLen; i++) {
+        const idx = beatStart + i;
+        if (idx >= totalSamples) break;
+        const t = i / sr;
+        const n = nextNoise();
+        lp = 0.55 * lp + 0.45 * n;
+        const hp = n - lp * 0.6;
+        const body = Math.sin(2 * Math.PI * 185 * t) * Math.exp(-t * 22);
+        out[idx] += (hp * 0.65 + body * 0.35) * Math.exp(-t * 18) * 0.22;
+      }
+    }
+
+    for (let sub = 0; sub < 2; sub++) {
+      const hatStart = Math.round((beat + sub * 0.5) * secPerBeat * sr);
+      const hatLen = Math.round(0.045 * sr);
+      let prev = 0;
+      const vel = sub === 0 ? 0.075 : 0.048;
+      for (let i = 0; i < hatLen; i++) {
+        const idx = hatStart + i;
+        if (idx >= totalSamples) break;
+        const t = i / sr;
+        const n = nextNoise();
+        const hp = n - prev;
+        prev = n;
+        out[idx] += hp * Math.exp(-t * 70) * vel;
+      }
+    }
+
+    if (step === 0 || step === 2) {
+      const bar = Math.floor(beat / 4);
+      const hz = midiToHz(bassPattern[bar % bassPattern.length]);
+      const len = Math.round(1.6 * secPerBeat * sr);
+      for (let i = 0; i < len; i++) {
+        const idx = beatStart + i;
+        if (idx >= totalSamples) break;
+        const t = i / sr;
+        const atk = Math.min(1, t / 0.015);
+        const env = atk * Math.exp(-t * 2.2);
+        const s = Math.sin(2 * Math.PI * hz * t) + 0.22 * Math.sin(4 * Math.PI * hz * t);
+        out[idx] += s * env * 0.14;
+      }
+    }
+  }
+  return out;
+}
+
+/** Mixes Float32 tracks with gains, soft-limits peaks, and normalizes to -1 dBFS (0.891). */
+export function mixAndNormalize(tracks) {
+  let len = 0;
+  for (const { audio } of tracks) if (audio.length > len) len = audio.length;
+  const out = new Float32Array(len);
+  for (const { audio, gain } of tracks) {
+    for (let i = 0; i < audio.length; i++) out[i] += audio[i] * gain;
+  }
+  let peak = 0;
+  for (let i = 0; i < len; i++) {
+    let v = out[i];
+    if (Math.abs(v) > 0.92) {
+      v = Math.sign(v) * (0.92 + 0.08 * Math.tanh((Math.abs(v) - 0.92) / 0.08));
+      out[i] = v;
+    }
+    const a = Math.abs(v);
+    if (a > peak) peak = a;
+  }
+  if (peak > 1e-6) {
+    const scale = 0.89125 / peak;
+    for (let i = 0; i < len; i++) out[i] *= scale;
+  }
+  return out;
+}
+
+/** Builds the synthesis plan (using only suqing and linxi) for a chosen song and form. */
+export function buildSingPlan(song, form, voice, lyrics, bpm) {
+  const safeVoice = SING_VOICES.includes(voice) ? voice : "linxi";
+  const text = (lyrics || song.lyrics).trim() || song.lyrics;
+
+  if (form === "rap") {
+    return {
+      mode: "rap",
+      voice: safeVoice,
+      text,
+      bpm,
+      seed: safeVoice === "linxi" ? 77 : 91,
+    };
+  }
+
+  if (form === "duet") {
+    return {
+      mode: "sing",
+      bpm,
+      chords: song.chords,
+      parts: [
+        { voice: "linxi", label: "linxi", text, midi: song.lead, beats: song.beats, vibrato: 0.9, seed: 11, gain: 0.58 },
+        { voice: "suqing", label: "suqing", text, midi: song.harmony, beats: song.beats, vibrato: 0.9, seed: 29, gain: 0.48 },
+      ],
+    };
+  }
+
+  if (form === "canon") {
+    const delay = song.canonDelayBeats ?? 4;
+    const part1Midi = [...song.lead, 0];
+    const part1Beats = [...song.beats, delay];
+    const part2Midi = [0, ...song.lead];
+    const part2Beats = [delay, ...song.beats];
+    return {
+      mode: "sing",
+      bpm,
+      chords: song.chords,
+      parts: [
+        { voice: "suqing", label: "suqing", text, midi: part1Midi, beats: part1Beats, vibrato: 0.85, seed: 17, gain: 0.54 },
+        { voice: "linxi", label: "linxi", text, midi: part2Midi, beats: part2Beats, vibrato: 0.85, seed: 37, gain: 0.54 },
+      ],
+    };
+  }
+
+  return {
+    mode: "sing",
+    bpm,
+    chords: song.chords,
+    parts: [
+      { voice: safeVoice, label: safeVoice, text, midi: song.lead, beats: song.beats, vibrato: 1.0, seed: 1, gain: 0.92 },
+    ],
+  };
+}

@@ -26,25 +26,66 @@
 
 <main>
   <section class="stage">
-    <h1>一粒米大小的中英双语语音合成</h1>
-    <p class="lead">写一句中文、英文或中英混读，它在你的浏览器里读出来。文字不会离开这台设备。</p>
-    <form id="speak">
-      <label class="hidden" for="text">要读的文字</label>
-      <textarea id="text" rows="2" maxlength="400" spellcheck="false">这个 audio pipeline 的 latency 非常低：不仅支持离线推理，还能实时切换三个不同的 voice。</textarea>
-      <div class="controls">
-        <fieldset id="voices" hidden><legend class="hidden">声音</legend></fieldset>
-        <label title="1.0 倍自动套用校准默认语速（中文 0.98、英文 0.92、中英混读 0.95）">语速 <input id="speed" type="range" min="0.6" max="1.6" step="0.1" value="1"><output id="speed-value" for="speed"></output></label>
-        <label>音高 <input id="pitch" type="range" min="-6" max="6" step="1" value="0"><output id="pitch-value" for="pitch"></output></label>
-        <button id="go" disabled>下载模型</button>
+    <div class="stage-head">
+      <div>
+        <h1>一粒米大小的中英双语语音合成</h1>
+        <p class="lead">写一句中文、英文或中英混读，它在你的浏览器里读出来。文字不会离开这台设备。</p>
       </div>
-    </form>
-    <div id="rice" aria-live="off"></div>
-    <p class="status"><span id="note" role="status">第一次打开下载约 12 MB（含 5.1 MB 共享底座），切换声音仅需 126 KiB。</span> <a id="save" download="mili-tts.wav" hidden>保存 WAV</a></p>
-    <div id="samples">
-      <button type="button"><span data-prompt>我们的太阳系有八大行星：水星、金星、地球、火星、木星、土星、天王星和海王星。</span></button>
-      <button type="button"><span data-prompt>一行人去中国银行，行长出来迎接。</span></button>
-      <button type="button"><span data-prompt lang="en">Have you ever noticed how quiet the city feels right after an evening summer rain?</span></button>
-      <button type="button"><span data-prompt>这个 audio pipeline 的 latency 非常低：不仅支持离线推理，还能实时切换三个不同的 voice。</span></button>
+      <div class="mode-switch" role="tablist" aria-label="模式">
+        <button id="mode-speak" type="button" role="tab" aria-selected="true" class="active">朗读</button>
+        <button id="mode-sing" type="button" role="tab" aria-selected="false">唱歌</button>
+      </div>
+    </div>
+    <div id="speak-panel">
+      <form id="speak">
+        <label class="hidden" for="text">要读的文字</label>
+        <textarea id="text" rows="2" maxlength="400" spellcheck="false">这个 audio pipeline 的 latency 非常低：不仅支持离线推理，还能实时切换三个不同的 voice。</textarea>
+        <div class="controls">
+          <fieldset id="voices" hidden><legend class="hidden">声音</legend></fieldset>
+          <label title="1.0 倍自动套用校准默认语速（中文 0.98、英文 0.92、中英混读 0.95）">语速 <input id="speed" type="range" min="0.6" max="1.6" step="0.1" value="1"><output id="speed-value" for="speed"></output></label>
+          <label>音高 <input id="pitch" type="range" min="-6" max="6" step="1" value="0"><output id="pitch-value" for="pitch"></output></label>
+          <button id="go" disabled>下载模型</button>
+        </div>
+      </form>
+      <div id="rice" aria-live="off"></div>
+      <p class="status"><span id="note" role="status">第一次打开下载约 12 MB（含 5.1 MB 共享底座），切换声音仅需 126 KiB。</span> <a id="save" download="mili-tts.wav" hidden>保存 WAV</a></p>
+      <div id="samples">
+        <button type="button"><span data-prompt>我们的太阳系有八大行星：水星、金星、地球、火星、木星、土星、天王星和海王星。</span></button>
+        <button type="button"><span data-prompt>一行人去中国银行，行长出来迎接。</span></button>
+        <button type="button"><span data-prompt lang="en">Have you ever noticed how quiet the city feels right after an evening summer rain?</span></button>
+        <button type="button"><span data-prompt>这个 audio pipeline 的 latency 非常低：不仅支持离线推理，还能实时切换三个不同的 voice。</span></button>
+      </div>
+    </div>
+
+    <div id="sing-panel" hidden>
+      <form id="sing-form">
+        <label class="hidden" for="sing-lyrics">歌词</label>
+        <textarea id="sing-lyrics" rows="3" maxlength="320" spellcheck="false"></textarea>
+        <div class="controls sing-row">
+          <fieldset id="sing-kind" class="pill-group"><legend class="hidden">形式</legend>
+            <label><input type="radio" name="sing-kind" value="solo">独唱</label>
+            <label><input type="radio" name="sing-kind" value="duet" checked>双声部合唱</label>
+            <label><input type="radio" name="sing-kind" value="canon">轮唱</label>
+            <label><input type="radio" name="sing-kind" value="rap">说唱</label>
+          </fieldset>
+          <fieldset id="sing-voices" class="pill-group" hidden><legend class="hidden">演唱声音</legend>
+            <label><input type="radio" name="sing-voice" value="linxi" checked>林溪</label>
+            <label><input type="radio" name="sing-voice" value="suqing">苏晴</label>
+          </fieldset>
+          <span id="sing-duo-badge" class="duo-badge">苏晴 (高声部) + 林溪 (主旋律)</span>
+        </div>
+        <div class="controls">
+          <label>速度 <input id="sing-bpm" type="range" min="64" max="144" step="2" value="104"><output id="sing-bpm-value" for="sing-bpm"></output></label>
+          <label class="check-label"><input id="sing-backing" type="checkbox" checked> 轻伴奏</label>
+          <button id="sing-go" disabled>下载模型</button>
+        </div>
+      </form>
+      <div id="sing-viz" class="sing-viz" aria-live="off">
+        <div class="sing-meta"><strong id="sing-song-title">《欢乐颂》</strong><span id="sing-part-label">苏晴 + 林溪 · 双声部合唱</span></div>
+        <div id="sing-bars" class="sing-bars" aria-hidden="true"></div>
+      </div>
+      <p class="status"><span id="sing-note" role="status">零重训直接歌唱：由同一份 5.1 MB 底座与林溪 / 苏晴 126 KiB 适配器合成。</span> <a id="sing-save" download="mili-sing.wav" hidden>保存 WAV</a></p>
+      <div id="sing-presets" class="presets"></div>
     </div>
   </section>
 

@@ -92,7 +92,7 @@ const own = readdirSync(join(ROOT, "web/site")).filter((name) => /\.(js|css|html
 const version = createHash("sha256").update(own.map((name) => readFileSync(join(DIST, name), "utf8")).join("\0")).digest("hex").slice(0, 10);
 for (const name of own) {
   const path = join(DIST, name);
-  writeFileSync(path, readFileSync(path, "utf8").replace(/(["'])((?:\.\/)?(?:page|reading|worker)\.js|style\.css)\1/g, `$1$2?${version}$1`));
+  writeFileSync(path, readFileSync(path, "utf8").replace(/(["'])((?:\.\/)?(?:page|reading|sing|worker)\.js|style\.css)\1/g, `$1$2?${version}$1`));
 }
 writeFileSync(join(DIST, "files.json"), JSON.stringify(files, null, 1));
 console.log(files);
