@@ -8,7 +8,7 @@
 use std::f32::consts::PI;
 
 use chibi_tts::film::FilmAdapter;
-use chibi_tts::model::{Model, Options, Output, Retimed};
+use chibi_tts::model::{Model, Options, Output, RetimeOptions, Retimed};
 use en_frontend::EnFrontend;
 use zh_frontend::{MiliYomiZh, ZhFrontend};
 
@@ -261,6 +261,17 @@ pub fn beat_grid_frames(beats: &[f32], bpm: f32, sample_rate: f32, hop: usize) -
     }
     out
 }
+
+/// Register-adaptive acoustic log-F0 blend weight for singing (`1.0` = full clamped melody log-F0).
+const SING_ACOUSTIC_LF0_BLEND: f32 = 1.0;
+/// Lower log-F0 clamp around `model.config.pitch_reference` (200 Hz -> ~141 Hz).
+const SING_ACOUSTIC_LF0_MIN: f32 = -0.35;
+/// Upper log-F0 clamp around `model.config.pitch_reference` (200 Hz -> ~347 Hz).
+const SING_ACOUSTIC_LF0_MAX: f32 = 0.55;
+/// Glottal-phase-synchronized breath noise modulation depth (RMS-preserved).
+const SING_GLOTTAL_NOISE_MOD: f32 = 0.65;
+/// Glottal-phase modulation offset in radians.
+const SING_GLOTTAL_PHASE_OFFSET: f32 = 0.0;
 
 /// Synthesizes singing audio for `text` aligned to `(midi_notes, beats)` at `bpm`.
 ///
@@ -645,6 +656,32 @@ fn stretched_vowel(energy: &[f32], sung: usize, mut random: impl FnMut() -> f32)
         .collect()
 }
 
+/// Computes register-adaptive acoustic log-F0 per spoken frame by blending the target note's
+/// clamped `ln(f0_hz / pitch_ref)` into `spoken_lf0` on sung tokens (`token.midi > 0`).
+fn singing_acoustic_lf0(
+    planned: &[PlannedToken],
+    spoken: &[usize],
+    spoken_lf0: &[f32],
+    pitch_ref: f32,
+) -> Vec<f32> {
+    let mut out = spoken_lf0.to_vec();
+    let blend = SING_ACOUSTIC_LF0_BLEND.clamp(0.0, 1.0);
+    let mut at = 0usize;
+    for (token, &count) in planned.iter().zip(spoken.iter()) {
+        if token.midi > 0 && count > 0 {
+            let target_hz = midi_to_hz(token.midi as f32);
+            let clamped = (target_hz / pitch_ref)
+                .ln()
+                .clamp(SING_ACOUSTIC_LF0_MIN, SING_ACOUSTIC_LF0_MAX);
+            for slot in &mut out[at..at + count] {
+                *slot = blend * clamped + (1.0 - blend) * *slot;
+            }
+        }
+        at += count;
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn synthesize_sing_chunk(
     model: &Model<'_>,
@@ -662,14 +699,22 @@ fn synthesize_sing_chunk(
     let ids = resolve_symbol_ids(symbols_to_id, &sym_strings)?;
     let stress: Vec<usize> = planned.iter().map(|p| usize::from(p.tone)).collect();
     let options = Options { voice: 0, speed: SPOKEN_SPEED, pitch_shift: 0.0, pitch_range: 1.0, seed };
-    let (sample_rate, hop) = (model.config.sample_rate, model.config.hop);
+    let (sample_rate, hop, pitch_ref) = (model.config.sample_rate, model.config.hop, model.config.pitch_reference);
 
-    let mut out = model.synthesize_retimed::<String>(
+    let retime_opts = RetimeOptions {
+        glottal_noise_mod: SING_GLOTTAL_NOISE_MOD,
+        glottal_phase_offset: SING_GLOTTAL_PHASE_OFFSET,
+    };
+
+    let mut out = model.synthesize_retimed_with_options::<String>(
         &ids,
         &stress,
         &options,
         Some(film),
         |predicted| Ok(spoken_frames(&planned, &predicted)),
+        Some(|spoken: &[usize], spoken_lf0: &[f32]| {
+            Ok(singing_acoustic_lf0(&planned, spoken, spoken_lf0, pitch_ref))
+        }),
         |spoken, energy| {
             let durations = sung_frames(&planned, &note_spans, note_frames, spoken);
             let mut state = seed.wrapping_mul(747_796_405) | 1;
@@ -692,6 +737,7 @@ fn synthesize_sing_chunk(
             let f0 = build_singing_f0(&planned, &note_spans, &durations, vibrato, seed, sample_rate, hop);
             Ok(Retimed { source, f0, durations })
         },
+        retime_opts,
     )?;
     even_out_notes(&mut out.audio, &out.durations, &note_spans, hop);
     Ok(out)
@@ -1442,5 +1488,26 @@ mod tests {
         for &d in &dense_durs[1..dense_durs.len() - 1] {
             assert!(d >= 2, "spoken phone compressed below 2 frames: {d}");
         }
+    }
+
+    #[test]
+    fn singing_acoustic_lf0_clamps_to_register_band_and_preserves_rests() {
+        let planned = vec![
+            PlannedToken { symbol: "<bos>".into(), tone: 0, midi: 0, role: TokenRole::Edge, word_initial: false },
+            PlannedToken { symbol: "a".into(), tone: 1, midi: 45, role: TokenRole::VowelNucleus, word_initial: false }, // 110 Hz -> clamp -0.35
+            PlannedToken { symbol: "a".into(), tone: 1, midi: 60, role: TokenRole::VowelNucleus, word_initial: false }, // 261.63 Hz -> ~0.2686
+            PlannedToken { symbol: "a".into(), tone: 1, midi: 72, role: TokenRole::VowelNucleus, word_initial: false }, // 523.25 Hz -> clamp +0.55
+            PlannedToken { symbol: "<eos>".into(), tone: 0, midi: 0, role: TokenRole::Edge, word_initial: false },
+        ];
+        let spoken = [2usize, 3, 3, 3, 2];
+        let spoken_lf0 = vec![0.123f32; spoken.iter().sum()];
+        let out = singing_acoustic_lf0(&planned, &spoken, &spoken_lf0, 200.0);
+
+        assert_eq!(&out[0..2], &[0.123, 0.123]);
+        assert!(out[2..5].iter().all(|&v| (v - (-0.35)).abs() < 1e-6));
+        let expected_c4 = (midi_to_hz(60.0) / 200.0).ln();
+        assert!(out[5..8].iter().all(|&v| (v - expected_c4).abs() < 1e-6));
+        assert!(out[8..11].iter().all(|&v| (v - 0.55).abs() < 1e-6));
+        assert_eq!(&out[11..13], &[0.123, 0.123]);
     }
 }
