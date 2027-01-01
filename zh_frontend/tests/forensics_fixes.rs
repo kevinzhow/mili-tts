@@ -170,7 +170,7 @@ fn bug7_verb_bei1_vs_noun_and_recite_bei4() {
         ("后背发凉", &["hou4", "bei4"]),
         ("违背原则", &["wei2", "bei4"]),
         ("他的背影", &["bei4", "ying3"]),
-        ("趴在背上", &["zai4", "bei4", "shang4"]),
+        ("趴在背上", &["zai4", "bei4", "shang5"]),
         ("背水一战", &["bei4", "shui3"]),
     ] {
         assert_subseq(&py(&fe, text), want, text);

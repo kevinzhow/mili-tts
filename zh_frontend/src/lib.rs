@@ -309,6 +309,37 @@ impl Default for ZhFrontend {
     }
 }
 
+struct ItemFlatMap {
+    token_positions: Vec<usize>,
+    pre_end_pos: Option<usize>,
+}
+
+fn is_enclitic_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '的' | '地' | '得' | '了' | '着' | '过' | '吗' | '呢' | '吧' | '啊' | '里' | '上' | '下'
+            | '们' | '儿'
+    )
+}
+
+/// True when `word` is an attached single-char enclitic/particle or erhua suffix that belongs
+/// prosodically to the preceding word without an intervening `#1` break.
+fn is_attached_enclitic(word: &g2p::WordUnit) -> bool {
+    if word.is_pre_phonemized || word.tokens.is_empty() {
+        return false;
+    }
+    if word.tokens[0].is_erhua {
+        return true;
+    }
+    word.tokens.len() == 1
+        && is_enclitic_char(word.tokens[0].ch)
+        && (word.tokens[0].syl.tone == 5
+            || matches!(
+                word.pos.as_str(),
+                "uj" | "ul" | "uz" | "ug" | "ud" | "uv" | "y" | "f"
+            ))
+}
+
 impl ZhFrontend {
     pub fn new() -> Self {
         let dict_bytes = miniz_oxide::inflate::decompress_to_vec_zlib(JIEBA_DICT_ZLIB)
@@ -342,21 +373,13 @@ impl ZhFrontend {
         self.opencc.convert(text)
     }
 
-    /// Run full Mandarin TN -> G2P -> ordered clause-scoped sandhi -> `zh-l1-1` symbols & tones.
-    pub fn frontend(&self, text: &str) -> FrontendOutput {
-        let spans = tn::normalize(text, &self.opencc);
-        let mut items = g2p::g2p_spans(&spans, &self.jieba, &self.lexicon);
-
-        let has_words = items.iter().any(|it| match it {
-            ClauseItem::Word(w) => !w.tokens.is_empty(),
-            ClauseItem::Punct(_, _) => false,
-        });
-        if !has_words {
-            return FrontendOutput::empty();
-        }
-
-        sandhi::apply_clause_sandhi(&mut items, &self.jieba, &self.lexicon);
-
+    /// Shared `zh-l1-1` symbol/tone/pinyin emitter used by both rule-only (`frontend`) and
+    /// neural (`to_zh_l1_with_neural` / `to_zh_l1_with_spans_and_neural`) entrypoints.
+    fn emit_zh_l1(
+        &self,
+        items: &[ClauseItem],
+        neural: Option<(&[ItemFlatMap], &[u8])>,
+    ) -> FrontendOutput {
         let mut symbols: Vec<String> = Vec::new();
         let mut tones: Vec<u8> = Vec::new();
         let mut pinyin: Vec<String> = Vec::new();
@@ -368,10 +391,45 @@ impl ZhFrontend {
 
         let mut prev_was_word = false;
         let mut prev_was_punct = false;
+        let mut prev_word_len = 0usize;
+        let mut prev_word_was_enclitic = false;
+        let mut prev_word_was_pre = false;
+        let mut pending_break: u8 = 0;
 
-        for item in &items {
+        let flush_break = |brk: &mut u8,
+                           prev_word: bool,
+                           symbols: &mut Vec<String>,
+                           tones: &mut Vec<u8>,
+                           symbol_spans: &mut Vec<Option<TextSpan>>| {
+            if prev_word && *brk > 0 {
+                let sym = if *brk >= 2 { SYM_BREAK_2 } else { SYM_BREAK_1 };
+                symbols.push(symbol_str(sym).to_string());
+                tones.push(0);
+                symbol_spans.push(None);
+            }
+            *brk = 0;
+        };
+
+        let emit_token = |tok: &g2p::CharToken,
+                          symbols: &mut Vec<String>,
+                          tones: &mut Vec<u8>,
+                          pinyin: &mut Vec<String>,
+                          symbol_spans: &mut Vec<Option<TextSpan>>| {
+            if let Some(ini) = tok.syl.initial {
+                symbols.push(symbol_str(ini).to_string());
+                tones.push(0);
+                symbol_spans.push(tok.span);
+            }
+            symbols.push(symbol_str(tok.syl.final_id).to_string());
+            tones.push(tok.syl.tone);
+            symbol_spans.push(tok.span);
+            pinyin.push(tok.syl.to_cpp_pinyin());
+        };
+
+        for (item_idx, item) in items.iter().enumerate() {
             match item {
                 ClauseItem::Punct(kind, span) => {
+                    pending_break = 0;
                     if !prev_was_word && !prev_was_punct {
                         continue;
                     }
@@ -411,30 +469,131 @@ impl ZhFrontend {
                     }
                     prev_was_word = false;
                     prev_was_punct = true;
+                    prev_word_len = 0;
+                    prev_word_was_enclitic = false;
+                    prev_word_was_pre = false;
                 }
                 ClauseItem::Word(word) => {
                     if word.tokens.is_empty() {
                         continue;
                     }
-                    // The segmenter may cut `盆花|儿`, but the `儿` always belongs to what it follows.
-                    if prev_was_word && !word.tokens[0].is_erhua {
-                        symbols.push(symbol_str(SYM_BREAK_1).to_string());
-                        tones.push(0);
-                        symbol_spans.push(None);
-                    }
-                    for tok in &word.tokens {
-                        if let Some(ini) = tok.syl.initial {
-                            symbols.push(symbol_str(ini).to_string());
-                            tones.push(0);
-                            symbol_spans.push(tok.span);
+                    let cur_is_enclitic = is_attached_enclitic(word);
+
+                    // Resolve inter-word prosodic break at this `WordUnit` boundary.
+                    if prev_was_word {
+                        if word.tokens[0].is_erhua {
+                            pending_break = 0;
+                        } else if cur_is_enclitic {
+                            if pending_break <= 1 {
+                                pending_break = 0;
+                            }
+                        } else if neural.is_some() {
+                            // Preserve real jieba word boundaries as at least `#1`, allowing
+                            // neural `0` only to fuse two non-enclitic monosyllables (e.g. `亮|起`).
+                            let allow_mono_fuse = prev_word_len == 1
+                                && !prev_word_was_enclitic
+                                && !prev_word_was_pre
+                                && word.tokens.len() == 1
+                                && !word.is_pre_phonemized;
+                            if !allow_mono_fuse {
+                                pending_break = pending_break.max(1);
+                            }
+                        } else {
+                            pending_break = 1;
                         }
-                        symbols.push(symbol_str(tok.syl.final_id).to_string());
-                        tones.push(tok.syl.tone);
-                        symbol_spans.push(tok.span);
-                        pinyin.push(tok.syl.to_cpp_pinyin());
+                    } else {
+                        pending_break = 0;
                     }
+
+                    flush_break(
+                        &mut pending_break,
+                        prev_was_word,
+                        &mut symbols,
+                        &mut tones,
+                        &mut symbol_spans,
+                    );
+
+                    if word.is_pre_phonemized {
+                        for tok in &word.tokens {
+                            emit_token(
+                                tok,
+                                &mut symbols,
+                                &mut tones,
+                                &mut pinyin,
+                                &mut symbol_spans,
+                            );
+                        }
+                        if let Some((item_maps, breaks)) = neural {
+                            if let Some(end_pos) = item_maps[item_idx].pre_end_pos {
+                                pending_break = breaks.get(end_pos).copied().unwrap_or(0);
+                            }
+                        }
+                    } else {
+                        let wlen = word.tokens.len();
+                        let allow_interior = neural.is_some()
+                            && wlen >= 4
+                            && !(wlen == 4 && self.jieba.has_word(&word.surface));
+                        let mut last_split = 0usize;
+
+                        for (t_idx, tok) in word.tokens.iter().enumerate() {
+                            if t_idx > 0 {
+                                if tok.is_erhua {
+                                    pending_break = 0;
+                                }
+                                flush_break(
+                                    &mut pending_break,
+                                    true,
+                                    &mut symbols,
+                                    &mut tones,
+                                    &mut symbol_spans,
+                                );
+                            }
+                            emit_token(
+                                tok,
+                                &mut symbols,
+                                &mut tones,
+                                &mut pinyin,
+                                &mut symbol_spans,
+                            );
+
+                            if let Some((item_maps, breaks)) = neural {
+                                let raw_brk = item_maps[item_idx]
+                                    .token_positions
+                                    .get(t_idx)
+                                    .and_then(|&pos| breaks.get(pos).copied())
+                                    .unwrap_or(0);
+                                if t_idx + 1 < wlen {
+                                    // Never slice 2-3 char words, intact 4-char dictionary words,
+                                    // or leave 1-char stubs inside >= 4-char words.
+                                    let left_len = t_idx + 1 - last_split;
+                                    let right_len = wlen - (t_idx + 1);
+                                    let next_tok = &word.tokens[t_idx + 1];
+                                    let next_is_encl = next_tok.is_erhua
+                                        || (next_tok.syl.tone == 5
+                                            && is_enclitic_char(next_tok.ch));
+                                    if allow_interior
+                                        && raw_brk > 0
+                                        && left_len >= 2
+                                        && right_len >= 2
+                                        && !next_is_encl
+                                    {
+                                        pending_break = raw_brk;
+                                        last_split = t_idx + 1;
+                                    } else {
+                                        pending_break = 0;
+                                    }
+                                } else {
+                                    pending_break = raw_brk;
+                                }
+                            }
+                        }
+                    }
+
                     prev_was_word = true;
                     prev_was_punct = false;
+                    prev_word_len = word.tokens.len();
+                    prev_word_was_enclitic = cur_is_enclitic;
+                    prev_word_was_pre = word.is_pre_phonemized;
                 }
             }
         }
@@ -460,6 +619,23 @@ impl ZhFrontend {
             pinyin,
             symbol_spans,
         }
+    }
+
+    /// Run full Mandarin TN -> G2P -> ordered clause-scoped sandhi -> `zh-l1-1` symbols & tones.
+    pub fn frontend(&self, text: &str) -> FrontendOutput {
+        let spans = tn::normalize(text, &self.opencc);
+        let mut items = g2p::g2p_spans(&spans, &self.jieba, &self.lexicon);
+
+        let has_words = items.iter().any(|it| match it {
+            ClauseItem::Word(w) => !w.tokens.is_empty(),
+            ClauseItem::Punct(_, _) => false,
+        });
+        if !has_words {
+            return FrontendOutput::empty();
+        }
+
+        sandhi::apply_clause_sandhi(&mut items, &self.jieba, &self.lexicon);
+        self.emit_zh_l1(&items, None)
     }
 
     pub fn frontend_sentences(&self, text: &str, max_chars: usize) -> Vec<FrontendOutput> {
@@ -600,11 +776,6 @@ impl ZhFrontend {
 
         // Reconstruct flat normalized text across ClauseItems (including punctuation for attention context)
         // and map each spoken token/word back to its flat char position.
-        struct ItemFlatMap {
-            token_positions: Vec<usize>,
-            pre_end_pos: Option<usize>,
-        }
-
         let mut clean_text = String::new();
         let mut flat_pos = 0usize;
         let mut item_maps = Vec::with_capacity(items.len());
@@ -685,172 +856,7 @@ impl ZhFrontend {
         }
 
         sandhi::apply_clause_sandhi(&mut items, &self.jieba, &self.lexicon);
-
-        let mut symbols: Vec<String> = Vec::new();
-        let mut tones: Vec<u8> = Vec::new();
-        let mut pinyin: Vec<String> = Vec::new();
-        let mut symbol_spans: Vec<Option<TextSpan>> = Vec::new();
-
-        symbols.push(symbol_str(SYM_BOS).to_string());
-        tones.push(0);
-        symbol_spans.push(None);
-
-        let mut prev_was_word = false;
-        let mut prev_was_punct = false;
-        let mut pending_break: u8 = 0;
-
-        let flush_break = |brk: &mut u8,
-                           prev_word: bool,
-                           symbols: &mut Vec<String>,
-                           tones: &mut Vec<u8>,
-                           symbol_spans: &mut Vec<Option<TextSpan>>| {
-            if prev_word && *brk > 0 {
-                let sym = if *brk >= 2 { SYM_BREAK_2 } else { SYM_BREAK_1 };
-                symbols.push(symbol_str(sym).to_string());
-                tones.push(0);
-                symbol_spans.push(None);
-            }
-            *brk = 0;
-        };
-
-        let emit_token = |tok: &g2p::CharToken,
-                          symbols: &mut Vec<String>,
-                          tones: &mut Vec<u8>,
-                          pinyin: &mut Vec<String>,
-                          symbol_spans: &mut Vec<Option<TextSpan>>| {
-            if let Some(ini) = tok.syl.initial {
-                symbols.push(symbol_str(ini).to_string());
-                tones.push(0);
-                symbol_spans.push(tok.span);
-            }
-            symbols.push(symbol_str(tok.syl.final_id).to_string());
-            tones.push(tok.syl.tone);
-            symbol_spans.push(tok.span);
-            pinyin.push(tok.syl.to_cpp_pinyin());
-        };
-
-        for (item_idx, item) in items.iter().enumerate() {
-            match item {
-                ClauseItem::Punct(kind, span) => {
-                    pending_break = 0;
-                    if !prev_was_word && !prev_was_punct {
-                        continue;
-                    }
-                    let sym_id = match kind {
-                        PunctKind::Comma => SYM_COMMA,
-                        PunctKind::Period => SYM_PERIOD,
-                        PunctKind::Question => SYM_QUESTION,
-                        PunctKind::Exclam => SYM_EXCLAM,
-                        PunctKind::Dash => SYM_DASH,
-                        PunctKind::Ellipsis => SYM_ELLIPSIS,
-                        PunctKind::Pause => SYM_BREAK_2,
-                    };
-                    if !matches!(kind, PunctKind::Pause) {
-                        while symbols.last().map(|s| s.as_str()) == Some(symbol_str(SYM_BREAK_1))
-                            || symbols.last().map(|s| s.as_str()) == Some(symbol_str(SYM_BREAK_2))
-                        {
-                            symbols.pop();
-                            tones.pop();
-                            symbol_spans.pop();
-                        }
-                    } else if prev_was_punct {
-                        continue;
-                    }
-                    let span_opt = if matches!(kind, PunctKind::Pause) {
-                        None
-                    } else {
-                        Some(*span)
-                    };
-                    if symbols.last().map(|s| s.as_str()) != Some(symbol_str(sym_id)) {
-                        symbols.push(symbol_str(sym_id).to_string());
-                        tones.push(0);
-                        symbol_spans.push(span_opt);
-                    } else if let (Some(Some(last_span)), Some(cur_span)) =
-                        (symbol_spans.last_mut(), span_opt)
-                    {
-                        *last_span = last_span.merge(cur_span);
-                    }
-                    prev_was_word = false;
-                    prev_was_punct = true;
-                }
-                ClauseItem::Word(word) => {
-                    if word.tokens.is_empty() {
-                        continue;
-                    }
-                    if word.is_pre_phonemized {
-                        flush_break(
-                            &mut pending_break,
-                            prev_was_word,
-                            &mut symbols,
-                            &mut tones,
-                            &mut symbol_spans,
-                        );
-                        for tok in &word.tokens {
-                            emit_token(
-                                tok,
-                                &mut symbols,
-                                &mut tones,
-                                &mut pinyin,
-                                &mut symbol_spans,
-                            );
-                        }
-                        if let Some(end_pos) = item_maps[item_idx].pre_end_pos {
-                            pending_break = pred.breaks.get(end_pos).copied().unwrap_or(0);
-                        }
-                        prev_was_word = true;
-                        prev_was_punct = false;
-                    } else {
-                        let positions = &item_maps[item_idx].token_positions;
-                        for (t_idx, tok) in word.tokens.iter().enumerate() {
-                            if tok.is_erhua {
-                                pending_break = 0;
-                            }
-                            flush_break(
-                                &mut pending_break,
-                                prev_was_word,
-                                &mut symbols,
-                                &mut tones,
-                                &mut symbol_spans,
-                            );
-                            emit_token(
-                                tok,
-                                &mut symbols,
-                                &mut tones,
-                                &mut pinyin,
-                                &mut symbol_spans,
-                            );
-                            prev_was_word = true;
-                            prev_was_punct = false;
-                            if let Some(&pos) = positions.get(t_idx) {
-                                pending_break = pred.breaks.get(pos).copied().unwrap_or(0);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Strip trailing prosodic breaks (`#1` / `#2`) before `<eos>`, keeping real punctuation.
-        while symbols.last().map(|s| s.as_str()) == Some(symbol_str(SYM_BREAK_2))
-            || symbols.last().map(|s| s.as_str()) == Some(symbol_str(SYM_BREAK_1))
-        {
-            symbols.pop();
-            tones.pop();
-            symbol_spans.pop();
-        }
-
-        symbols.push(symbol_str(SYM_EOS).to_string());
-        tones.push(0);
-        symbol_spans.push(None);
-
-        debug_assert_eq!(symbols.len(), tones.len());
-        debug_assert_eq!(symbols.len(), symbol_spans.len());
-        FrontendOutput {
-            symbols,
-            tones,
-            pinyin,
-            symbol_spans,
-        }
+        self.emit_zh_l1(&items, Some((&item_maps, &pred.breaks)))
     }
 
     /// Mandarin frontend enhanced with `MiliYomiZh`, returning `zh-l1-1` output with `TextSpan`s.
@@ -1300,6 +1306,91 @@ mod tests {
                 vec![("tiao2", 0.78), ("diao4", 0.22)]
             ),
             "diao4"
+        );
+    }
+
+    #[test]
+    fn emit_zh_l1_constrains_neural_breaks_to_word_boundaries() {
+        let fe = ZhFrontend::new();
+
+        let run_with_breaks = |text: &str, breaks_fn: &dyn Fn(usize) -> Vec<u8>| -> FrontendOutput {
+            let spans = tn::normalize(text, &fe.opencc);
+            let mut items = g2p::g2p_spans(&spans, &fe.jieba, &fe.lexicon);
+            let mut flat_pos = 0usize;
+            let mut item_maps = Vec::with_capacity(items.len());
+            for item in &items {
+                match item {
+                    ClauseItem::Punct(_, _) => {
+                        flat_pos += 1;
+                        item_maps.push(ItemFlatMap {
+                            token_positions: Vec::new(),
+                            pre_end_pos: None,
+                        });
+                    }
+                    ClauseItem::Word(word) => {
+                        if word.is_pre_phonemized {
+                            let mut end_pos = None;
+                            for _ in word.surface.chars() {
+                                end_pos = Some(flat_pos);
+                                flat_pos += 1;
+                            }
+                            item_maps.push(ItemFlatMap {
+                                token_positions: Vec::new(),
+                                pre_end_pos: end_pos,
+                            });
+                        } else {
+                            let mut positions = Vec::with_capacity(word.tokens.len());
+                            for _ in &word.tokens {
+                                positions.push(flat_pos);
+                                flat_pos += 1;
+                            }
+                            item_maps.push(ItemFlatMap {
+                                token_positions: positions,
+                                pre_end_pos: None,
+                            });
+                        }
+                    }
+                }
+            }
+            sandhi::apply_clause_sandhi(&mut items, &fe.jieba, &fe.lexicon);
+            let breaks = breaks_fn(flat_pos);
+            fe.emit_zh_l1(&items, Some((&item_maps, &breaks)))
+        };
+
+        // 1. Adversarial all-1 breaks must NEVER slice 2-3 char words (`许知遥`, `胶带`, `屋里`, `荡开`)
+        //    or intact 4-char dictionary words (`瓦楞纸箱`), and must NOT put `#1` before enclitics (`里`, `的`).
+        let s1 = "许知遥把合租屋里的最后一只瓦楞纸箱用胶带封死。";
+        let out_all1 = run_with_breaks(s1, &|n| vec![1u8; n]);
+        let syms1 = out_all1.symbols.join(" ");
+        assert!(syms1.contains("x ü zh ir iao #1 b a #1"), "许知遥 must stay intact with #1 before 把: {syms1}");
+        assert!(syms1.contains("u l i d e #1"), "屋里的 must stay intact without #1 inside or before 的: {syms1}");
+        assert!(syms1.contains("ua l eng zh ir x iang #1 iong #1 j iao d ai #1"), "瓦楞纸箱 and 胶带 must stay intact: {syms1}");
+
+        // 2. Adversarial all-0 breaks must still keep `#1` at real word boundaries (`许知遥|把`, `瓦楞纸箱|用`, `用|胶带`)
+        //    while allowing two non-enclitic monosyllables (`亮|起`) to fuse.
+        let out_all0 = run_with_breaks(s1, &|n| vec![0u8; n]);
+        let syms0 = out_all0.symbols.join(" ");
+        assert!(syms0.contains("x ü zh ir iao #1 b a #1"), "must keep #1 at 许知遥|把 even with all-0 neural breaks: {syms0}");
+        assert!(syms0.contains("ua l eng zh ir x iang #1 iong #1 j iao d ai #1"), "must keep #1 at 瓦楞纸箱|用|胶带: {syms0}");
+
+        let s3 = "屏幕亮起。";
+        let out_s3_0 = run_with_breaks(s3, &|n| vec![0u8; n]);
+        let syms_s3_0 = out_s3_0.symbols.join(" ");
+        assert!(syms_s3_0.contains("p ing m u #1 l iang q i ."), "亮起 (1+1) may fuse when neural predicts 0: {syms_s3_0}");
+
+        // 3. Long >=5-char dictionary word (`中华人民共和国`): never leaves 1-char stubs, allows >=2+>=2 splits.
+        let long_w = "中华人民共和国";
+        let out_long_stub = run_with_breaks(long_w, &|n| {
+            let mut b = vec![0u8; n];
+            b[0] = 1; // 1-char stub `中 #1 华...` -> MUST BE SUPPRESSED
+            b[1] = 1; // 2+5 split `中华 #1 人民共和国` -> ALLOWED
+            b[5] = 1; // 1-char trailing stub `...共和 #1 国` -> MUST BE SUPPRESSED
+            b
+        });
+        let syms_long = out_long_stub.symbols.join(" ");
+        assert!(
+            syms_long.contains("zh ong h ua #1 r en m in g ong h e g uo"),
+            "7-char word should allow 2+5 split while suppressing 1-char stubs: {syms_long}"
         );
     }
 }

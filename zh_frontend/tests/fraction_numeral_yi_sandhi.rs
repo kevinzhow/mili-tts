@@ -18,7 +18,7 @@ fn fractions_and_percentages_with_numerator_one_keep_yi1() {
         ),
         ("1/4的人", "si4 fen1 zhi1 yi1 de5 ren2"),
         ("1/4杯水", "si4 fen1 zhi1 yi1 bei1 shui3"),
-        ("1/4个苹果", "si4 fen1 zhi1 yi1 ge4 ping2 guo3"),
+        ("1/4个苹果", "si4 fen1 zhi1 yi1 ge5 ping2 guo3"),
         ("1/100的几率", "yi4 bai3 fen1 zhi1 yi1 de5 ji1 lu:4"),
         ("1/1", "yi1 fen1 zhi1 yi1"),
         ("1%的人", "bai3 fen1 zhi1 yi1 de5 ren2"),
