@@ -15,6 +15,7 @@ header, footer, main > section { padding-inline: max(20px, calc((100% - 960px) /
 header { display: flex; gap: 24px; align-items: center; background: var(--field); color: var(--grain); padding-block: 14px }
 .name { margin-right: auto; display: flex; gap: 10px; align-items: center; font-weight: 900; font-size: 22px; text-decoration: none }
 .name img { border-radius: 9px; outline: 2px solid rgb(255 253 244 / .25) }
+.version { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: rgb(18 75 52 / .72); border: 1px solid rgb(255 253 244 / .24); color: #dcece3; font-size: 12px; font-weight: 800; line-height: 1.3; letter-spacing: .02em; font-variant-numeric: tabular-nums; white-space: nowrap }
 
 .stage { background: var(--field); color: var(--grain); padding-block: 28px 40px }
 .stage-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 20px; margin-bottom: 20px }
@@ -156,6 +157,10 @@ ul { padding-left: 1.3em; margin: 0 }
 footer { padding-block: 56px 40px; color: var(--soft); font-size: 15px }
 
 @media (max-width: 560px) {
+  header { gap: 12px; font-size: 15px }
+  .name { gap: 7px; font-size: 19px }
+  .name img { width: 30px; height: 30px }
+  .version { font-size: 11px; padding: 1px 6px }
   #go, #sing-go { width: 100%; margin: 4px 0 0 }
   .controls { gap: 8px 14px }
   .stage-head { align-items: flex-start }
