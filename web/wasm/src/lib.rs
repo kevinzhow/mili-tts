@@ -3,6 +3,7 @@
 //! and hot-swappable `126 KiB` `.film.gguf` voice adapters.
 
 pub mod bilingual;
+pub mod singing;
 
 use std::collections::HashMap;
 
@@ -176,6 +177,65 @@ impl Mili {
             f0: out.f0,
         })
     }
+
+    /// Pure-Rust singing synthesis helper usable on native targets without `JsError`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sing_notes_raw(
+        &self,
+        text: &str,
+        midi_notes: &[i32],
+        beats: &[f32],
+        bpm: f32,
+        adapter: usize,
+        vibrato: f32,
+        seed: u32,
+    ) -> Result<Speech, String> {
+        let trunk = self.trunk.as_ref().ok_or_else(|| "call load_trunk first".to_string())?;
+        let film = self
+            .adapters
+            .get(adapter)
+            .ok_or_else(|| "call load_adapter first".to_string())?;
+        singing::synthesize_sing_notes(
+            &self.zh_frontend,
+            &self.en_frontend,
+            self.yomi.as_ref(),
+            &trunk.model,
+            &trunk.symbols_to_id,
+            film,
+            text,
+            midi_notes,
+            beats,
+            bpm,
+            vibrato,
+            seed,
+        )
+    }
+
+    /// Pure-Rust rhythm-locked rap synthesis helper usable on native targets without `JsError`.
+    pub fn rap_lines_raw(
+        &self,
+        text: &str,
+        bpm: f32,
+        adapter: usize,
+        seed: u32,
+    ) -> Result<Speech, String> {
+        let trunk = self.trunk.as_ref().ok_or_else(|| "call load_trunk first".to_string())?;
+        let film = self
+            .adapters
+            .get(adapter)
+            .ok_or_else(|| "call load_adapter first".to_string())?;
+        singing::synthesize_rap_lines(
+            &self.zh_frontend,
+            &self.en_frontend,
+            self.yomi.as_ref(),
+            &trunk.model,
+            &trunk.symbols_to_id,
+            film,
+            text,
+            bpm,
+            seed,
+        )
+    }
 }
 
 #[wasm_bindgen]
@@ -246,6 +306,33 @@ impl Mili {
     ) -> Result<Speech, JsError> {
         self.synthesize_with_adapter(&symbols, tones, adapter, speed, pitch_shift, seed)
             .map_err(error)
+    }
+
+    /// Sings `text` aligned syllable-by-syllable to `midi_notes` and `beats` at `bpm`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sing_notes(
+        &self,
+        text: &str,
+        midi_notes: &[i32],
+        beats: &[f32],
+        bpm: f32,
+        adapter: usize,
+        vibrato: f32,
+        seed: u32,
+    ) -> Result<Speech, JsError> {
+        self.sing_notes_raw(text, midi_notes, beats, bpm, adapter, vibrato, seed)
+            .map_err(error)
+    }
+
+    /// Raps `text` locked to a 16th-note beat grid at `bpm` while preserving Mandarin tones.
+    pub fn rap_lines(
+        &self,
+        text: &str,
+        bpm: f32,
+        adapter: usize,
+        seed: u32,
+    ) -> Result<Speech, JsError> {
+        self.rap_lines_raw(text, bpm, adapter, seed).map_err(error)
     }
 
     pub fn sample_rate(&self) -> u32 {

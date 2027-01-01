@@ -22,25 +22,98 @@
 
 <main>
   <section class="stage">
-    <h1>Chinese and English speech from a grain of rice</h1>
-    <p class="lead">Type Mandarin Chinese, English, or code-switched text and your browser reads it aloud. Nothing leaves this device.</p>
-    <form id="speak">
-      <label class="hidden" for="text">Text to read aloud</label>
-      <textarea id="text" rows="2" maxlength="400" spellcheck="false">Have you ever noticed how quiet the city feels right after an evening summer rain?</textarea>
-      <div class="controls">
-        <fieldset id="voices" hidden><legend class="hidden">Voice</legend></fieldset>
-        <label title="1.0x uses calibrated defaults (zh 0.98, en 0.92, code-switching 0.95)">Speed <input id="speed" type="range" min="0.6" max="1.6" step="0.1" value="1"><output id="speed-value" for="speed"></output></label>
-        <label>Pitch <input id="pitch" type="range" min="-6" max="6" step="1" value="0"><output id="pitch-value" for="pitch"></output></label>
-        <button id="go" disabled>Downloading</button>
+    <div class="stage-head">
+      <div>
+        <h1>Chinese and English speech from a grain of rice</h1>
+        <p class="lead">Type Mandarin Chinese, English, or code-switched text and your browser reads it aloud. Nothing leaves this device.</p>
       </div>
-    </form>
-    <div id="rice" aria-live="off"></div>
-    <p class="status"><span id="note" role="status">The first visit downloads about 12 MB (including the 5.1 MB shared trunk). Switching voices loads only 126 KiB.</span> <a id="save" download="mili-tts.wav" hidden>Save WAV</a></p>
-    <div id="samples">
-      <button type="button"><span data-prompt>Have you ever noticed how quiet the city feels right after an evening summer rain?</span><small>English yes/no question with natural rising intonation.</small></button>
-      <button type="button"><span data-prompt lang="zh-Hans">我们的太阳系有八大行星：水星、金星、地球、火星、木星、土星、天王星和海王星。</span><small>Mandarin colon pause and enumeration.</small></button>
-      <button type="button"><span data-prompt lang="zh-Hans">一行人去中国银行，行长出来迎接。</span><small>Mandarin polyphones: xíng, háng, and hángzhǎng.</small></button>
-      <button type="button"><span data-prompt>这个 audio pipeline 的 latency 非常低：不仅支持离线推理，还能实时切换三个不同的 voice。</span><small>Mid-sentence Chinese-English code-switching.</small></button>
+      <div class="mode-switch" role="tablist" aria-label="Mode">
+        <button id="mode-speak" type="button" role="tab" aria-selected="true" class="active">Speak</button>
+        <button id="mode-sing" type="button" role="tab" aria-selected="false">Sing</button>
+      </div>
+    </div>
+    <div id="speak-panel">
+      <form id="speak">
+        <label class="hidden" for="text">Text to read aloud</label>
+        <textarea id="text" rows="2" maxlength="400" spellcheck="false">Have you ever noticed how quiet the city feels right after an evening summer rain?</textarea>
+        <div class="controls">
+          <fieldset id="voices" hidden><legend class="hidden">Voice</legend></fieldset>
+          <label title="1.0x uses calibrated defaults (zh 0.98, en 0.92, code-switching 0.95)">Speed <input id="speed" type="range" min="0.6" max="1.6" step="0.1" value="1"><output id="speed-value" for="speed"></output></label>
+          <label>Pitch <input id="pitch" type="range" min="-6" max="6" step="1" value="0"><output id="pitch-value" for="pitch"></output></label>
+          <button id="go" disabled>Downloading</button>
+        </div>
+      </form>
+      <div class="speak-stage">
+        <div id="speak-mascot" class="speak-mascot"></div>
+        <div id="rice" aria-live="off"></div>
+      </div>
+      <p class="status"><span id="note" role="status">The first visit downloads about 12 MB (including the 5.1 MB shared trunk). Switching voices loads only 126 KiB.</span> <a id="save" download="mili-tts.wav" hidden>Save WAV</a></p>
+      <div id="samples">
+        <button type="button"><span data-prompt>Have you ever noticed how quiet the city feels right after an evening summer rain?</span><small>English yes/no question with natural rising intonation.</small></button>
+        <button type="button"><span data-prompt lang="zh-Hans">我们的太阳系有八大行星：水星、金星、地球、火星、木星、土星、天王星和海王星。</span><small>Mandarin colon pause and enumeration.</small></button>
+        <button type="button"><span data-prompt lang="zh-Hans">一行人去中国银行，行长出来迎接。</span><small>Mandarin polyphones: xíng, háng, and hángzhǎng.</small></button>
+        <button type="button"><span data-prompt>这个 audio pipeline 的 latency 非常低：不仅支持离线推理，还能实时切换三个不同的 voice。</span><small>Mid-sentence Chinese-English code-switching.</small></button>
+      </div>
+    </div>
+
+    <div id="sing-panel" hidden>
+      <form id="sing-form">
+        <label class="hidden" for="sing-lyrics">Lyrics</label>
+        <textarea id="sing-lyrics" rows="3" maxlength="320" spellcheck="false"></textarea>
+        <div class="controls sing-row">
+          <fieldset id="sing-kind" class="pill-group"><legend class="hidden">Form</legend>
+            <label><input type="radio" name="sing-kind" value="solo">Solo</label>
+            <label><input type="radio" name="sing-kind" value="duet" checked>2-Voice Duet</label>
+            <label><input type="radio" name="sing-kind" value="canon">Canon</label>
+            <label><input type="radio" name="sing-kind" value="rap">Rap</label>
+          </fieldset>
+          <fieldset id="sing-voices" class="pill-group" hidden><legend class="hidden">Singer</legend>
+            <label><input type="radio" name="sing-voice" value="linxi" checked>Lin Xi</label>
+            <label><input type="radio" name="sing-voice" value="suqing">Su Qing</label>
+          </fieldset>
+          <span id="sing-duo-badge" class="duo-badge">Su Qing (Soprano) + Lin Xi (Lead)</span>
+        </div>
+        <div class="controls">
+          <label>Tempo <input id="sing-bpm" type="range" min="64" max="144" step="2" value="104"><output id="sing-bpm-value" for="sing-bpm"></output></label>
+          <label class="check-label"><input id="sing-backing" type="checkbox" checked> Backing</label>
+          <button id="sing-go" disabled>Downloading</button>
+        </div>
+      </form>
+      <div id="sing-viz" class="sing-viz" aria-live="off">
+        <div class="sing-meta">
+          <div class="sing-meta-left">
+            <div id="sing-mascots" class="sing-mascots"></div>
+            <div class="sing-meta-title">
+              <strong id="sing-song-title">Happy New Year (EN + ZH)</strong>
+              <span id="sing-part-label">Su Qing + Lin Xi · 2-Voice Duet</span>
+            </div>
+          </div>
+          <div id="jianpu-controls" class="jianpu-controls">
+            <select id="jianpu-key" class="jianpu-key" aria-label="Key">
+              <option value="C">1=C</option>
+              <option value="F">1=F</option>
+              <option value="Bb">1=Bb</option>
+              <option value="G">1=G</option>
+            </select>
+            <label class="jianpu-auto">
+              <input id="jianpu-autosing" type="checkbox" checked>
+              <span>Auto-sing</span>
+            </label>
+            <button id="jianpu-reset" type="button" class="jianpu-reset" disabled>Reset</button>
+          </div>
+        </div>
+        <div id="sing-bars" class="sing-bars" aria-hidden="true" hidden></div>
+        <div id="jianpu-editor" class="jianpu-editor">
+          <div id="jianpu-track" class="jianpu-track" role="group" aria-label="Draggable Jianpu note bars"></div>
+          <div class="jianpu-text-row">
+            <input id="jianpu-input" type="text" class="jianpu-input" spellcheck="false" autocomplete="off" aria-label="Jianpu notation input" placeholder="1 1 5 5 | 6 6 5- 0/">
+            <button id="jianpu-apply" type="button" class="jianpu-apply">Apply</button>
+          </div>
+          <p id="jianpu-hint" class="jianpu-hint">Drag bars for pitch · Tap beat to cycle · 1-7 pitch · ' high · , low · / half · - hold · 0 rest</p>
+        </div>
+      </div>
+      <p class="status"><span id="sing-note" role="status">Zero-retrain singing from the same 5.1 MB trunk and Lin Xi / Su Qing 126 KiB adapters.</span> <a id="sing-save" download="mili-sing.wav" hidden>Save WAV</a></p>
+      <div id="sing-presets" class="presets"></div>
     </div>
   </section>
 

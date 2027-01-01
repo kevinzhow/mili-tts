@@ -1,4 +1,6 @@
 // Runs the bilingual ZH-EN frontends, mili-yomi-zh, frozen trunk, and FiLM voice adapters off the main thread.
+import { SING_LEAD_FRAMES, SING_VOICES, mixAndNormalize, synthChordBacking, synthRapBeat } from "./sing.js";
+import { analyzeVisemes } from "./mascot.js";
 
 // A function with one relaxed SIMD instruction validates only where the browser has relaxed SIMD.
 const relaxed = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 15, 1, 13, 0,
@@ -115,9 +117,82 @@ async function speak({ id, text, voice, speed, pitch }) {
   postMessage({ type: "done", id });
 }
 
+async function adapterByName(name) {
+  const entry = voices.find((v) => v.voice === name);
+  if (!entry) throw new Error(`unknown voice ${name}`);
+  chosen = entry.file.name;
+  return adapter(entry.file);
+}
+
+async function sing({ id, plan, withBacking }) {
+  current = id;
+  const sr = mili.sample_rate();
+  const hop = mili.hop();
+  const t0 = performance.now();
+
+  if (plan.mode === "rap") {
+    if (!SING_VOICES.includes(plan.voice)) throw new Error(`voice ${plan.voice} is not enabled in Sing mode`);
+    const handle = await adapterByName(plan.voice);
+    if (current !== id) return;
+    postMessage({ type: "sing-progress", id, step: 1, total: 1, voice: plan.voice });
+    const speech = mili.rap_lines(plan.text, plan.bpm, handle, plan.seed ?? 77);
+    const vocal = speech.audio();
+    speech.free();
+    const visemes = [{ voice: plan.voice, track: analyzeVisemes(vocal, sr) }];
+    const tracks = [{ audio: vocal, gain: 0.90 }];
+    if (withBacking) {
+      const totalBeats = Math.ceil((vocal.length / sr) / (60 / plan.bpm));
+      tracks.push({ audio: synthRapBeat(totalBeats, plan.bpm, vocal.length, sr), gain: 0.56 });
+    }
+    const audio = mixAndNormalize(tracks);
+    if (current !== id) return;
+    postMessage({ type: "sing-audio", id, audio, visemes, took: performance.now() - t0 }, [audio.buffer]);
+    return;
+  }
+
+  const tracks = [];
+  const visemes = [];
+  const total = plan.parts.length;
+  for (let i = 0; i < total; i++) {
+    const part = plan.parts[i];
+    if (!SING_VOICES.includes(part.voice)) throw new Error(`voice ${part.voice} is not enabled in Sing mode`);
+    const handle = await adapterByName(part.voice);
+    if (current !== id) return;
+    postMessage({ type: "sing-progress", id, step: i + 1, total, voice: part.voice });
+    const speech = mili.sing_notes(
+      part.text,
+      Int32Array.from(part.midi),
+      Float32Array.from(part.beats),
+      plan.bpm,
+      handle,
+      part.vibrato ?? 0.9,
+      part.seed ?? (i + 1) * 11,
+    );
+    const audio = speech.audio();
+    speech.free();
+    visemes.push({ voice: part.voice, track: analyzeVisemes(audio, sr) });
+    tracks.push({ audio, gain: part.gain ?? 0.6 });
+    await new Promise((resolve) => setTimeout(resolve));
+    if (current !== id) return;
+  }
+
+  let maxLen = 0;
+  for (const { audio } of tracks) if (audio.length > maxLen) maxLen = audio.length;
+  if (withBacking && plan.chords?.length) {
+    tracks.push({
+      audio: synthChordBacking(plan.chords, plan.bpm, maxLen, sr, SING_LEAD_FRAMES * hop, 0.085),
+      gain: 1.0,
+    });
+  }
+  const audio = mixAndNormalize(tracks);
+  if (current !== id) return;
+  postMessage({ type: "sing-audio", id, audio, visemes, took: performance.now() - t0 }, [audio.buffer]);
+}
+
 const failed = (id) => (error) => postMessage({ type: "error", id, message: error?.message ?? String(error) });
 onmessage = ({ data }) => {
   if (data.type === "speak") speak(data).catch(failed(data.id));
+  if (data.type === "sing") sing(data).catch(failed(data.id));
   if (data.type === "stop") current = 0;
 };
 load().catch(failed(0));

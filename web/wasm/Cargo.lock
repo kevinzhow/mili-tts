@@ -29,12 +29,12 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "chibi-core"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=f0da3a1bb62d09ccec84401378bc63c64692b373#f0da3a1bb62d09ccec84401378bc63c64692b373"
+source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=b174fc83163900f704565b219b3984ee6ea2c7eb#b174fc83163900f704565b219b3984ee6ea2c7eb"
 
 [[package]]
 name = "chibi-tts"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=f0da3a1bb62d09ccec84401378bc63c64692b373#f0da3a1bb62d09ccec84401378bc63c64692b373"
+source = "git+https://github.com/kevinzhow/chibi_tts_flutter.git?rev=b174fc83163900f704565b219b3984ee6ea2c7eb#b174fc83163900f704565b219b3984ee6ea2c7eb"
 dependencies = [
  "chibi-core",
  "wasm-bindgen",
@@ -83,7 +83,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mili-web"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "chibi-core",
  "chibi-tts",
@@ -165,9 +165,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "itoa",
  "memchr",
@@ -178,9 +178,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.12"
+version = "3.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b72eeaa69e2cd64084ba427a92c2838858189ee7942021345e2e5cedf20f3ae5"
+checksum = "6748d478e5cb88a3b8c8c10c8fc0923473780cb4dd5daab8a4218d868aa75347"
 dependencies = [
  "proc-macro2",
  "quote",
